@@ -59,7 +59,6 @@ function knowledge_sync_has_private_article_rule(int $post_id): bool
     $provider = '\\SmartCloud\\WPSuite\\Commerce\\WordPressProtection';
     return method_exists($provider, 'hasKnowledgeArticleRule') && $provider::hasKnowledgeArticleRule($post_id);
 }
-
 final class KnowledgeSyncPolicyStore
 {
     public const OPTION_NAME = 'smartcloud_ai_kit_kb_sync_policies';
@@ -77,7 +76,26 @@ final class KnowledgeSyncPolicyStore
     }
 
     /** @param array<string, mixed> $policy */
-    public function saveForPostType(string $post_type, array $policy): array
+    public function saveForPostType(string $post_type, array $policy, ?string $revision = null): array
+    {
+        return KnowledgeSyncConfiguration::write(self::OPTION_NAME, $revision, function () use ($post_type, $policy, $revision): array {
+            if ($revision !== null) {
+                $current = $this->getForPostType($post_type) ?? array('reviewPolicy' => 'manual-kb-review');
+                $policy = array_replace($current, $policy);
+                if ($policy['reviewPolicy'] === 'wordpress-publish-is-approval' && ($current['reviewPolicy'] ?? null) !== $policy['reviewPolicy']) {
+                    throw new \InvalidArgumentException('Select automatic approval in WordPress admin.');
+                }
+                if (!empty($current['enabled']) && $current['reviewPolicy'] !== 'disabled' &&
+                    (empty($policy['enabled']) || $policy['reviewPolicy'] === 'disabled')) {
+                    throw new \InvalidArgumentException('Disable active policies in WordPress admin to review source removal.');
+                }
+            }
+            $saved = $this->savePolicy($post_type, $policy);
+            return $revision === null ? $saved : array('policy' => $saved, 'revision' => KnowledgeSyncConfiguration::revision(self::OPTION_NAME));
+        });
+    }
+
+    private function savePolicy(string $post_type, array $policy): array
     {
         $normalized = $this->normalizePolicy($post_type, $policy);
         $policies = get_option(BackendProfileState::optionName(self::OPTION_NAME), array());
@@ -111,7 +129,10 @@ final class KnowledgeSyncPolicyStore
             }
         }
         $policies[$post_type] = $normalized;
-        update_option(BackendProfileState::optionName(self::OPTION_NAME), $policies, false);
+        $option = BackendProfileState::optionName(self::OPTION_NAME);
+        if (!update_option($option, $policies, false) && get_option($option) !== $policies) {
+            throw new KnowledgeSyncConfigurationConflict('Knowledge Sync policy could not be saved.');
+        }
         do_action('smartcloud_ai_kit_knowledge_sync_policy_changed', $post_type, $normalized, $previous);
 
         return $normalized;
@@ -1102,6 +1123,45 @@ final class KnowledgeSyncOutboxRepository
             current_time('mysql', true),
             $id,
             $lease_owner
+        )) === 1;
+    }
+
+    /** @return array<object> */
+    public function stalePublicUpserts(): array
+    {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the durable queue for the current site.
+        return (array) $wpdb->get_results($wpdb->prepare(
+            "SELECT id, post_type, post_id, source_sequence, desired_generation FROM %i
+             WHERE blog_id = %d AND state = 'blocked' AND last_error_code = 'source_version_stale'
+               AND desired_operation = 'upsert' AND publisher_gate_required = 0",
+            $this->tableName(),
+            get_current_blog_id()
+        ));
+    }
+
+    public function reopenStaleUpsert(object $row, int $remote_version): bool
+    {
+        global $wpdb;
+        if ($remote_version < (int) $row->source_sequence || $remote_version >= 9007199254740991) {
+            return false;
+        }
+        $next = $remote_version + 1;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Compare against the blocked generation; leave newer changes and approval state intact.
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE %i SET source_sequence = %d, source_version = %s, state = 'pending',
+             attempt_count = 0, next_attempt_gmt = NULL, last_error_code = NULL, updated_gmt = %s
+             WHERE id = %d AND blog_id = %d AND desired_generation = %d AND source_sequence = %d
+               AND state = 'blocked' AND last_error_code = 'source_version_stale'
+               AND desired_operation = 'upsert' AND publisher_gate_required = 0",
+            $this->tableName(),
+            $next,
+            (string) $next,
+            current_time('mysql', true),
+            (int) $row->id,
+            get_current_blog_id(),
+            (int) $row->desired_generation,
+            (int) $row->source_sequence
         )) === 1;
     }
 

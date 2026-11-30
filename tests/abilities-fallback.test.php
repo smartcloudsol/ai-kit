@@ -60,6 +60,8 @@ namespace SmartCloud\WPSuite\AiKit\Abilities {
     define('ABSPATH', __DIR__ . '/');
     define('MINUTE_IN_SECONDS', 60);
 
+    function add_filter(...$args): void {}
+
     function get_option(string $name, mixed $default = false): mixed
     {
         return $name === 'smartcloud_ai_kit_db_version' ? '1' : $default;

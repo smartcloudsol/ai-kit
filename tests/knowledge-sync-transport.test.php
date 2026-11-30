@@ -3,8 +3,16 @@
 declare(strict_types=1);
 
 define('ABSPATH', __DIR__ . '/wordpress-root/');
+define('DB_NAME', 'knowledge-sync-transport-fixture');
 define('AUTH_KEY', 'transport-test-auth-key');
 define('SECURE_AUTH_KEY', 'transport-test-secure-auth-key');
+
+$wpdb = new class {
+    public string $options = 'wp_options';
+    public function prepare(string $query, mixed ...$arguments): string { return $query; }
+    public function get_var(string $query): string { return '1'; }
+};
+function wp_cache_delete(string $key, string $group): bool { return true; }
 
 $options = array(
     'smartcloud-wpsuite/site-settings' => array(

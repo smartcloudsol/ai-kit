@@ -137,16 +137,24 @@ final class AnswersSettings
     public static function read(): array|\WP_Error
     {
         $permission = self::permission(); if (is_wp_error($permission)) { return $permission; }
+        return self::readPresentation();
+    }
+
+    /** Internal shared reader. Callers must authorize the current actor. */
+    public static function readPresentation(?string $expectedSite = null): array|\WP_Error
+    {
         $connection = self::connection();
         if (is_wp_error($connection)) { return array('connected' => false, 'revision' => '', 'plan' => '', 'backend_configured' => false, 'can_edit_pages' => current_user_can('edit_pages'), 'preview_url' => home_url('/'), 'advanced_tools_url' => self::advancedToolsUrl(), 'values' => array('enableChatbot' => false, 'title' => '', 'greeting' => '', 'placeholder' => '')); }
+        if ($expectedSite !== null && (!$connection['workspace'] || $expectedSite !== $connection['workspaceId'] . '/' . $connection['siteId'])) {
+            return self::error(__('The settings connection does not match the requested site.', 'smartcloud-ai-kit'), 409);
+        }
         $data = self::remote($connection);
         return is_wp_error($data) ? $data : self::projection($data, $connection);
     }
 
-    public static function save(\WP_REST_Request $request): array|\WP_Error
+    /** @return true|\WP_Error */
+    public static function validatePresentationChange(mixed $input): bool|\WP_Error
     {
-        $permission = self::permission(); if (is_wp_error($permission)) { return $permission; }
-        $input = $request->get_json_params();
         if (!is_array($input) || array_diff(array_keys($input), array('revision', 'values')) || !is_string($input['revision'] ?? null) || !is_array($input['values'] ?? null) || !$input['values'] || array_diff(array_keys($input['values']), array('enableChatbot', 'title', 'greeting', 'placeholder', 'openButtonPosition', 'brandColor'))) {
             return self::error(__('Unsupported assistant setting.', 'smartcloud-ai-kit'));
         }
@@ -157,6 +165,15 @@ final class AnswersSettings
         }
         if (isset($input['values']['openButtonPosition']) && !in_array($input['values']['openButtonPosition'], array('bottom-right', 'bottom-left', 'top-right', 'top-left'), true)) { return self::error(__('Invalid assistant position.', 'smartcloud-ai-kit')); }
         if (isset($input['values']['brandColor']) && $input['values']['brandColor'] !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/D', $input['values']['brandColor'])) { return self::error(__('Use a six-digit hex brand color.', 'smartcloud-ai-kit')); }
+        return true;
+    }
+
+    public static function save(\WP_REST_Request $request): array|\WP_Error
+    {
+        $permission = self::permission(); if (is_wp_error($permission)) { return $permission; }
+        $input = $request->get_json_params();
+        $validated = self::validatePresentationChange($input);
+        if (is_wp_error($validated)) { return $validated; }
         $connection = self::connection(); if (is_wp_error($connection)) { return $connection; }
         $current = self::remote($connection); if (is_wp_error($current)) { return $current; }
         if (!hash_equals(self::revision($current, $connection), $input['revision']) || self::connection() !== $connection) { return self::error(__('Settings or connection changed. Reload before saving; your edits have been retained.', 'smartcloud-ai-kit'), 409); }

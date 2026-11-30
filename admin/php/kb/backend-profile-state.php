@@ -4,6 +4,42 @@ namespace SmartCloud\WPSuite\AiKit\KnowledgeBase;
 
 if (!defined('ABSPATH')) { exit; }
 
+
+/** Serializes configuration writes made through both the admin API and Abilities. */
+final class KnowledgeSyncConfiguration
+{
+    public static function revision(string $name): string
+    {
+        $option = BackendProfileState::optionName($name);
+        return hash_hmac('sha256', serialize(array(get_current_blog_id(), $option, get_option($option, null))), wp_salt('auth'));
+    }
+
+    public static function write(string $name, ?string $revision, callable $operation): array
+    {
+        global $wpdb;
+        $option = BackendProfileState::optionName($name);
+        $lock = 'ai-kit-kb:' . substr(hash('sha256', DB_NAME . ':' . $wpdb->options . ':' . $option), 0, 48);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- MySQL advisory locks belong to the current database connection and cannot be cached.
+        if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== '1') {
+            throw new KnowledgeSyncConfigurationConflict('Knowledge Sync configuration is busy. Retry shortly.');
+        }
+        try {
+            wp_cache_delete($option, 'options');
+            wp_cache_delete('alloptions', 'options');
+            wp_cache_delete('notoptions', 'options');
+            if ($revision !== null && !hash_equals(self::revision($name), $revision)) {
+                throw new KnowledgeSyncConfigurationConflict('Knowledge Sync configuration changed. Read it again before saving.');
+            }
+            return $operation();
+        } finally {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the advisory lock on the same connection.
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+        }
+    }
+}
+
+final class KnowledgeSyncConfigurationConflict extends \RuntimeException {}
+
 final class BackendProfileState
 {
     public static function context(): ?array

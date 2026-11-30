@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 define('ABSPATH', __DIR__ . '/');
+define('DB_NAME', 'knowledge-sync-fixture');
+function wp_cache_delete(string $key, string $group): bool { return true; }
+function wp_salt(string $scheme): string { return 'knowledge-sync-fixture-salt'; }
 
 final class WP_Post
 {
@@ -42,6 +45,7 @@ final class KnowledgeSyncTestWpdb
 {
     public string $prefix = 'wp_';
     public string $posts = 'wp_posts';
+    public string $options = 'wp_options';
     public string $term_relationships = 'wp_term_relationships';
     /** @var list<array<int, mixed>> */
     public array $preparedArguments = [];
@@ -51,6 +55,7 @@ final class KnowledgeSyncTestWpdb
 
     public function prepare(string $query, mixed ...$arguments): string
     {
+        if (str_contains($query, '_LOCK(')) return $query;
         $this->preparedArguments[] = $arguments;
         $this->preparedQueries[] = $query;
         return $query;
@@ -83,6 +88,8 @@ final class KnowledgeSyncTestWpdb
 
     public function get_var(string $query): mixed
     {
+        if (str_contains($query, 'GET_LOCK(')) return ($GLOBALS['test_configuration_lock_busy'] ?? false) ? '0' : '1';
+        if (str_contains($query, 'RELEASE_LOCK(')) return '1';
         unset($query);
         return $GLOBALS['test_db_value'] ?? null;
     }
@@ -717,7 +724,12 @@ $expect_path_error('category_paths_too_many', static fn() => $path_class::classi
 final class CategoryPathTestTransport {
     public static bool $enabled = false;
     public static bool $privateArticles = false;
+    public static array $recoveryPages = [];
     public static function create(): self { return new self(); }
+    public function verifyStatus(?string $cursor, int $limit): array {
+        expect($limit === 100, 'Version recovery must fetch a bounded manifest page.');
+        return ['manifest' => self::$recoveryPages[$cursor ?? '']];
+    }
     public function supportsTaxonomyPaths(): bool { return self::$enabled; }
     public function supportsCommercePrivateArticles(): bool { return self::$privateArticles; }
     public function supportsStructuredContent(): bool
@@ -951,3 +963,65 @@ CommerceArticleTestProvider::$articles = [];
 $capture->onCommerceArticleRulesChanged([420]);
 expect(end($wpdb->preparedArguments)[5] === 'delete', 'Removing the protected article rule must queue deletion.');
 echo "Commerce private article capture and projection tests passed.\n";
+
+$config = new KnowledgeSyncSettingsStore();
+$firstRevision = \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfiguration::revision(KnowledgeSyncSettingsStore::OPTION_NAME);
+$before = $config->get();
+$patched = $config->save(['syncIntervalMinutes' => 25], $firstRevision);
+expect($patched['revision'] !== $firstRevision && $patched['settings'] === array_replace($before, ['syncIntervalMinutes' => 25]), 'A scoped update preserves enrollment and unrelated settings.');
+try {
+    $config->save(['syncIntervalMinutes' => 60], $firstRevision);
+    throw new RuntimeException('Stale configuration accepted.');
+} catch (\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfigurationConflict) {
+    expect($config->get()['syncIntervalMinutes'] === 25, 'Stale writes preserve the current interval.');
+}
+$GLOBALS['test_configuration_lock_busy'] = true;
+try {
+    $config->save($before);
+    throw new RuntimeException('Native admin update bypassed the configuration lock.');
+} catch (\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfigurationConflict) {
+    expect($config->get()['syncIntervalMinutes'] === 25, 'Native writes share the lock with MCP.');
+} finally {
+    unset($GLOBALS['test_configuration_lock_busy']);
+}
+echo "Knowledge-sync revision and native locking tests passed.\n";
+
+$settings->save(['publicReleaseGate' => 'disabled']);
+$policies->saveForPostType('post', ['enabled' => true, 'reviewPolicy' => 'wordpress-publish-is-approval']);
+$policies->saveForPostType('page', ['enabled' => true, 'reviewPolicy' => 'manual-kb-review']);
+$posts[901] = new WP_Post(901, 'post', 'publish');
+$posts[902] = new WP_Post(902, 'post', 'draft');
+$posts[903] = new WP_Post(903, 'page', 'publish');
+$GLOBALS['test_db_results'] = [
+    (object) ['id' => 91, 'post_type' => 'post', 'post_id' => 901, 'source_sequence' => 3, 'desired_generation' => 4],
+    (object) ['id' => 92, 'post_type' => 'post', 'post_id' => 902, 'source_sequence' => 3, 'desired_generation' => 4],
+    (object) ['id' => 93, 'post_type' => 'page', 'post_id' => 903, 'source_sequence' => 3, 'desired_generation' => 4],
+];
+CategoryPathTestTransport::$recoveryPages = [
+    '' => [
+        'status' => 'available',
+        'sources' => [['sourceKey' => '2#post#901', 'sourceVersion' => 99]],
+        'nextPageToken' => 'following-page',
+    ],
+    'following-page' => [
+        'status' => 'available',
+        'sources' => [
+            ['sourceKey' => '1#post#901', 'sourceVersion' => 21],
+            ['sourceKey' => '1#post#902', 'sourceVersion' => 21],
+            ['sourceKey' => '1#page#903', 'sourceVersion' => 21],
+        ],
+    ],
+];
+$recover = new \ReflectionMethod($runtime, 'recoverStaleVersions');
+$vocabulary_result = ['status' => 'unchanged'];
+$args = [$policies, new KnowledgeSyncVocabularyService(), &$vocabulary_result];
+$queries = $wpdb->queryCount;
+expect($recover->invokeArgs($runtime, $args)['reopened'] === 0, 'Another blog cannot advance this source version.');
+expect($recover->invokeArgs($runtime, $args)['reopened'] === 1, 'Only the published automatic source is eligible.');
+expect($wpdb->queryCount === $queries + 1, 'Recovery must not change drafts or manually reviewed content.');
+$rebase_args = end($wpdb->preparedArguments);
+$rebase_sql = end($wpdb->preparedQueries);
+expect(array_slice($rebase_args, 1, 2) === [22, '22'] && array_slice($rebase_args, 4) === [91, 1, 4, 3], 'Recovery advances the source version above the signed floor and compares the original generation.');
+expect(str_contains($rebase_sql, "desired_operation = 'upsert'") && str_contains($rebase_sql, 'publisher_gate_required = 0'), 'Deletes and release-gated rows must stay outside recovery.');
+unset($GLOBALS['test_db_results'], $posts[901], $posts[902], $posts[903]);
+echo "Knowledge-sync source version recovery tests passed.\n";

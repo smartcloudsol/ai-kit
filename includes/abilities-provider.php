@@ -8,6 +8,14 @@
 namespace SmartCloud\WPSuite\AiKit\Abilities;
 
 use SmartCloud\WPSuite\Hub\Abilities\Product_Provider_Base;
+use SmartCloud\AgentComposer\Security\ActorIdentity;
+use SmartCloud\WPSuite\AiKit\AnswersSettings;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\BackendProfileState;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfiguration;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfigurationConflict;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncPolicyStore;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncSettingsStore;
+use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncStructuredContent;
 use WP_Error;
 
 if (!defined('ABSPATH')) {
@@ -21,6 +29,14 @@ unset($smartcloud_ai_kit_profile_state_file);
 final class Provider extends Product_Provider_Base
 {
     private const REACT_FALLBACK_BLOCK = 'wpsuite/react-fallback';
+    private const EXPLAIN_SYNC_POST = 'explain-knowledge-sync-post';
+    private const REVIEW_PRESENTATION = 'review-chatbot-presentation';
+    private const SYNC_ADMIN = array(
+        'get-knowledge-sync-config', 'get-knowledge-sync-policy', 'get-knowledge-sync-status',
+        'list-knowledge-metadata', 'get-knowledge-metadata-diff', 'update-knowledge-sync-settings',
+        'update-knowledge-sync-policy', 'request-knowledge-sync',
+        self::REVIEW_PRESENTATION,
+    );
 
     /** @var string[] */
     private array $components = array('feature', 'doc-search', 'kb-section');
@@ -50,9 +66,113 @@ final class Provider extends Product_Provider_Base
         );
     }
 
+    public function bootstrap(): void
+    {
+        parent::bootstrap();
+        add_filter('wp_register_ability_args', array($this, 'knowledge_sync_ability_permissions'), 10, 2);
+        add_filter('smartcloud_agent_composer_mcp_external_ability_capability', array($this, 'knowledge_sync_mcp_capability'), 10, 2);
+        add_filter('smartcloud_agent_composer_mcp_operation_permission', array($this, 'knowledge_permission'), 10, 2);
+    }
+
+    public function knowledge_sync_ability_permissions(array $args, string $name): array
+    {
+        if ($name === 'smartcloud-ai-kit/' . self::EXPLAIN_SYNC_POST) {
+            $args['permission_callback'] = array($this, 'can_explain_knowledge_sync_post');
+        } elseif (str_starts_with($name, 'smartcloud-ai-kit/') && in_array(substr($name, strlen('smartcloud-ai-kit/')), self::SYNC_ADMIN, true)) {
+            $permission = $this->knowledge_permission('', str_replace('/', '-', $name));
+            $args['permission_callback'] = fn(mixed $input = null): bool => $this->can_manage_knowledge_sync($input, $permission);
+        }
+        return $args;
+    }
+
+    public function knowledge_sync_mcp_capability(mixed $capability, string $name): mixed
+    {
+        $name = str_replace('/', '-', $name);
+        return str_starts_with($name, 'smartcloud-ai-kit-') &&
+            in_array(substr($name, strlen('smartcloud-ai-kit-')), array_merge(self::SYNC_ADMIN, array(self::EXPLAIN_SYNC_POST)), true)
+            ? 'site_build' : $capability;
+    }
+
+    public function can_explain_knowledge_sync_post(mixed $input = null): bool
+    {
+        $actor = class_exists(ActorIdentity::class) ? ActorIdentity::context() : null;
+        $grant = $actor && method_exists($actor, 'allows_operation') ? $actor->allows_operation('ai-kit.knowledge.read') : null;
+        if ($grant !== null) {
+            return $grant;
+        }
+        if ($this->check_permission($input) === true) {
+            return true;
+        }
+        return $this->can_manage_knowledge_sync();
+    }
+
+    public function knowledge_permission(mixed $permission, string $name): mixed
+    {
+        return match ($name) {
+            'smartcloud-ai-kit-get-knowledge-sync-config', 'smartcloud-ai-kit-get-knowledge-sync-policy',
+            'smartcloud-ai-kit-get-knowledge-sync-status', 'smartcloud-ai-kit-explain-knowledge-sync-post',
+            'smartcloud-ai-kit-list-knowledge-metadata', 'smartcloud-ai-kit-get-knowledge-metadata-diff' => 'ai-kit.knowledge.read',
+            'smartcloud-ai-kit-update-knowledge-sync-settings', 'smartcloud-ai-kit-update-knowledge-sync-policy' => 'ai-kit.knowledge.write',
+            'smartcloud-ai-kit-request-knowledge-sync' => 'ai-kit.knowledge.sync',
+            'smartcloud-ai-kit-review-chatbot-presentation' => 'ai-kit.presentation.read',
+            default => $permission,
+        };
+    }
+
+    public function can_manage_knowledge_sync(mixed $input = null, string $permission = 'ai-kit.knowledge.read'): bool
+    {
+        $actor = class_exists(ActorIdentity::class) ? ActorIdentity::context() : null;
+        $grant = $actor && method_exists($actor, 'allows_operation') ? $actor->allows_operation($permission) : null;
+        if ($grant !== null) {
+            return $grant;
+        }
+        if (current_user_can('manage_options')) {
+            return true;
+        }
+        return $actor !== null && $actor->source() === 'cognito' && $actor->role() === 'site-builder'
+            && in_array($actor->mode(), array('PROTECTED', 'PROTECTED_REQUIRED'), true)
+            && in_array('composer.site.build', $actor->scopes(), true);
+    }
+
     protected function extra_abilities(): array
     {
         return array(
+            array(
+                'suffix' => self::REVIEW_PRESENTATION,
+                'description' => 'Inspect this site’s saved chatbot presentation. Optionally validate proposed presentation values against the current revision and preview changed field names. Saving requires WordPress admin.',
+                'method' => 'review_chatbot_presentation',
+                'input_schema' => array('type' => 'object', 'additionalProperties' => false, 'properties' => array(
+                    'proposal' => array('type' => 'object', 'additionalProperties' => false, 'required' => array('revision', 'values'), 'properties' => array(
+                        'revision' => array('type' => 'string', 'pattern' => '^[a-f0-9]{64}$'),
+                        'values' => array('type' => 'object', 'additionalProperties' => false, 'properties' => array(
+                            'enableChatbot' => array('type' => 'boolean'), 'title' => array('type' => 'string', 'maxLength' => 500),
+                            'greeting' => array('type' => 'string', 'maxLength' => 4000), 'placeholder' => array('type' => 'string', 'maxLength' => 500),
+                            'openButtonPosition' => array('type' => 'string', 'enum' => array('bottom-right', 'bottom-left', 'top-right', 'top-left')),
+                            'brandColor' => array('type' => 'string', 'pattern' => '^(#[a-fA-F0-9]{6})?$'),
+                        )),
+                    )),
+                )),
+            ),
+            array(
+                'suffix' => 'get-knowledge-sync-config',
+                'description' => 'Read the active profile’s Knowledge Sync settings, eligible post types, policies and their revisions. Enrollment credentials are excluded.',
+                'method' => 'get_knowledge_sync_config',
+                'input_schema' => $this->empty_input_schema(),
+            ),
+            array(
+                'suffix' => 'update-knowledge-sync-settings',
+                'description' => 'Patch Knowledge Sync timing, batch sizes, or the Static Publisher release gate using settings_revision. A release gate with active policies requires WordPress admin to disable.',
+                'method' => 'update_knowledge_sync_settings',
+                'input_schema' => $this->sync_patch_schema(false),
+                'meta' => array('readonly' => false, 'operation' => 'update', 'human_approval_required' => true, 'agent_draft_safe' => false),
+            ),
+            array(
+                'suffix' => 'update-knowledge-sync-policy',
+                'description' => 'Patch one public post type’s capture policy using policies_revision. New policies default to manual KB review. Automatic approval is chosen in WordPress admin.',
+                'method' => 'update_knowledge_sync_policy',
+                'input_schema' => $this->sync_patch_schema(true),
+                'meta' => array('readonly' => false, 'operation' => 'update', 'human_approval_required' => true, 'agent_draft_safe' => false),
+            ),
             array(
                 'suffix' => 'list-knowledge-metadata',
                 'description' => 'Return safe configured AI-Kit knowledge metadata vocabulary.',
@@ -64,6 +184,13 @@ final class Provider extends Product_Provider_Base
                 'description' => 'Return the configured automatic Knowledge Base sync policy without private key material.',
                 'method' => 'get_knowledge_sync_policy',
                 'input_schema' => $this->knowledge_sync_policy_input_schema(),
+            ),
+            array(
+                'suffix' => self::EXPLAIN_SYNC_POST,
+                'description' => 'Explain whether a post is eligible for Knowledge Sync capture. External Site Builders can inspect public posts. Private posts require WordPress read access.',
+                'method' => 'explain_knowledge_sync_post',
+                'input_schema' => $this->knowledge_sync_post_input_schema(),
+                'output_schema' => $this->knowledge_sync_post_output_schema(),
             ),
             array(
                 'suffix' => 'get-knowledge-sync-status',
@@ -85,13 +212,44 @@ final class Provider extends Product_Provider_Base
                 'meta' => array(
                     'readonly' => false,
                     'destructive' => false,
-                    'idempotent' => true,
+                    'idempotent' => false,
                     'operation' => 'request',
                     'agent_draft_safe' => true,
                     'human_approval_required' => true,
                 ),
             ),
         );
+    }
+
+    public function review_chatbot_presentation(array $input = array()): array|WP_Error
+    {
+        if (!$this->can_manage_knowledge_sync(null, 'ai-kit.presentation.read')) {
+            return new WP_Error('ai_kit_presentation_forbidden', __('Chatbot presentation access is forbidden.', 'smartcloud-ai-kit'), array('status' => 403));
+        }
+        $packaged = dirname(__DIR__) . '/admin/answers-settings.php';
+        require_once is_file($packaged) ? $packaged : dirname(__DIR__) . '/admin/php/answers-settings.php';
+        $proposal = $input['proposal'] ?? null;
+        if ($proposal !== null) {
+            $validated = AnswersSettings::validatePresentationChange($proposal);
+            if (is_wp_error($validated)) {
+                return $validated;
+            }
+        }
+        $relay = defined('WPSUITE_MCP_RELAY') ? WPSUITE_MCP_RELAY : null;
+        $site = is_array($relay) && is_string($relay['site'] ?? null) ? $relay['site'] : null;
+        $saved = AnswersSettings::readPresentation($site);
+        if (is_wp_error($saved)) {
+            return $saved;
+        }
+        $result = array_intersect_key($saved, array_fill_keys(array('connected', 'revision', 'values', 'backend_configured'), true));
+        if ($proposal !== null) {
+            if (!$saved['connected'] || !hash_equals($saved['revision'], $proposal['revision'])) {
+                return new WP_Error('ai_kit_presentation_conflict', __('Reload the saved chatbot presentation before reviewing a change.', 'smartcloud-ai-kit'), array('status' => 409));
+            }
+            $result['changed_fields'] = array_keys(array_filter($proposal['values'],
+                static fn(mixed $value, string $key): bool => ($saved['values'][$key] ?? null) !== $value, ARRAY_FILTER_USE_BOTH));
+        }
+        return $result;
     }
 
     public function get_knowledge_sync_policy(array $input = array()): array|WP_Error
@@ -111,6 +269,145 @@ final class Provider extends Product_Provider_Base
         );
     }
 
+    public function get_knowledge_sync_config(array $input = array()): array|WP_Error
+    {
+        if ($error = $this->sync_admin_error()) {
+            return $error;
+        }
+        $settings = (new KnowledgeSyncSettingsStore())->get();
+        unset($settings['backendBaseUrl'], $settings['keyStorageMode'], $settings['environment']);
+        $types = array();
+        foreach (get_post_types(array('public' => true, 'show_ui' => true), 'objects') as $type) {
+            if ($type->name !== 'attachment' && \SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_type_is_viewable($type)) {
+                $types[$type->name] = array(
+                    'taxonomies' => array_keys(array_filter(get_object_taxonomies($type->name, 'objects'), static fn($taxonomy): bool => !empty($taxonomy->public))),
+                    'structured_fields' => array_slice(KnowledgeSyncStructuredContent::candidates($type->name), 0, 32),
+                );
+            }
+        }
+        return array('provider' => $this->provider_id, 'contract_version' => $this->contract_version,
+            'settings' => $settings, 'settings_revision' => KnowledgeSyncConfiguration::revision(KnowledgeSyncSettingsStore::OPTION_NAME),
+            'policies' => (new KnowledgeSyncPolicyStore())->getAll(), 'policies_revision' => KnowledgeSyncConfiguration::revision(KnowledgeSyncPolicyStore::OPTION_NAME),
+            'available_post_types' => $types);
+    }
+
+    public function update_knowledge_sync_settings(array $input): array|WP_Error
+    {
+        return $this->update_sync_config($input, false);
+    }
+
+    public function update_knowledge_sync_policy(array $input): array|WP_Error
+    {
+        return $this->update_sync_config($input, true);
+    }
+
+    private function sync_admin_error(string $permission = 'ai-kit.knowledge.read'): ?WP_Error
+    {
+        if (!$this->can_manage_knowledge_sync(null, $permission)) {
+            return new WP_Error('knowledge_sync_forbidden', __('You cannot manage Knowledge Sync.', 'smartcloud-ai-kit'), array('status' => 403));
+        }
+        return class_exists(KnowledgeSyncSettingsStore::class) ? null
+            : new WP_Error('knowledge_sync_unavailable', __('Knowledge Sync is unavailable.', 'smartcloud-ai-kit'), array('status' => 503));
+    }
+
+    private function update_sync_config(array $input, bool $policy): array|WP_Error
+    {
+        if ($error = $this->sync_admin_error('ai-kit.knowledge.write')) {
+            return $error;
+        }
+        $schema = $this->sync_patch_schema($policy);
+        $valid = rest_validate_value_from_schema($input, $schema, 'input');
+        if (is_wp_error($valid)) {
+            return $valid;
+        }
+        $input = rest_sanitize_value_from_schema($input, $schema, 'input');
+        $values = $input['values'];
+        try {
+            if ($policy) {
+                $type = $input['post_type'];
+                $typeObject = get_post_type_object($type);
+                if ($type === 'attachment' || !\SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_type_is_viewable($typeObject) || empty($typeObject->show_ui)) {
+                    throw new \InvalidArgumentException('Choose a publicly viewable post type with a WordPress admin UI.');
+                }
+                $publicTaxonomies = array_filter(get_object_taxonomies($type, 'objects'), static fn($taxonomy): bool => !empty($taxonomy->public));
+                if (array_diff($values['includeTaxonomies'] ?? array(), array_keys($publicTaxonomies))) {
+                    throw new \InvalidArgumentException('Choose public taxonomies registered for this post type.');
+                }
+                return array('provider' => $this->provider_id, 'contract_version' => $this->contract_version)
+                    + (new KnowledgeSyncPolicyStore())->saveForPostType($type, $values, $input['revision']);
+            }
+            $saved = (new KnowledgeSyncSettingsStore())->save($values, $input['revision']);
+            unset($saved['settings']['backendBaseUrl'], $saved['settings']['keyStorageMode'], $saved['settings']['environment']);
+            return array('provider' => $this->provider_id, 'contract_version' => $this->contract_version) + $saved;
+        } catch (KnowledgeSyncConfigurationConflict $error) {
+            return new WP_Error('knowledge_sync_conflict', $error->getMessage(), array('status' => 409));
+        } catch (\InvalidArgumentException $error) {
+            return new WP_Error('knowledge_sync_invalid_config', $error->getMessage(), array('status' => 400));
+        }
+    }
+
+    private function sync_patch_schema(bool $policy): array
+    {
+        $slug = array('type' => 'string', 'pattern' => '^[a-z0-9_-]+$', 'maxLength' => 32);
+        $bounded = static fn(int $minimum, int $maximum): array => array('type' => 'integer', 'minimum' => $minimum, 'maximum' => $maximum);
+        $values = $policy ? array(
+            'enabled' => array('type' => 'boolean'),
+            'reviewPolicy' => array('type' => 'string', 'enum' => array('manual-kb-review', 'disabled')),
+            'includeTaxonomies' => array('type' => 'array', 'maxItems' => 32, 'uniqueItems' => true, 'items' => $slug),
+            'structuredContent' => array('type' => 'object', 'additionalProperties' => false, 'required' => array('enabled', 'fields'), 'properties' => array(
+                'enabled' => array('type' => 'boolean'),
+                'fields' => array('type' => 'array', 'maxItems' => 32, 'items' => array('type' => 'object', 'additionalProperties' => true,
+                    'required' => array('targetKey', 'type', 'description'), 'properties' => array(
+                        'sourceMetaKey' => array('type' => 'string'), 'sourcePostField' => array('type' => 'string'),
+                        'targetKey' => array('type' => 'string'), 'type' => array('type' => 'string'), 'description' => array('type' => 'string'),
+                    ))),
+            )),
+        ) : array(
+            'baselinePageSize' => $bounded(10, 200), 'transportBatchSize' => $bounded(1, 100), 'syncIntervalMinutes' => $bounded(5, 1440),
+            'publicReleaseGate' => array('type' => 'string', 'enum' => array('disabled', 'static-publisher')),
+        );
+        return array('type' => 'object', 'additionalProperties' => false, 'required' => $policy ? array('revision', 'values', 'post_type') : array('revision', 'values'),
+            'properties' => array('revision' => array('type' => 'string', 'pattern' => '^[a-f0-9]{64}$'),
+                'values' => array('type' => 'object', 'minProperties' => 1, 'additionalProperties' => false, 'properties' => $values),
+            ) + ($policy ? array('post_type' => $slug) : array()));
+    }
+
+    public function explain_knowledge_sync_post(array $input): array|WP_Error
+    {
+        $post_id = (int) ($input['post_id'] ?? 0);
+        if (!class_exists('\\SmartCloud\\WPSuite\\AiKit\\KnowledgeBase\\KnowledgeSyncPolicyStore')) {
+            return new WP_Error('smartcloud_ai_kit_knowledge_sync_unavailable', __('Knowledge sync is unavailable.', 'smartcloud-ai-kit'));
+        }
+        $post = $post_id > 0 && $this->can_explain_knowledge_sync_post($input) ? get_post($post_id) : null;
+        if (!$post instanceof \WP_Post || (!current_user_can('read_post', $post_id) &&
+            !\SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_is_public($post))) {
+            return new WP_Error('smartcloud_ai_kit_post_unavailable', __('Post is unavailable.', 'smartcloud-ai-kit'));
+        }
+        $policy = (new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncPolicyStore())->getForPostType($post->post_type);
+        $reason = 'eligible';
+        if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) {
+            $reason = 'revision-or-autosave';
+        } elseif ($policy === null) {
+            $reason = 'policy-not-configured';
+        } elseif (empty($policy['enabled']) || ($policy['reviewPolicy'] ?? 'disabled') === 'disabled') {
+            $reason = 'policy-disabled';
+        } elseif (!\SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_type_is_viewable(get_post_type_object($post->post_type))) {
+            $reason = 'post-type-not-viewable';
+        } elseif (!\SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_is_public($post) &&
+            \SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_private_article($post) === null) {
+            $reason = 'source-not-eligible';
+        }
+        return array(
+            'provider' => $this->provider_id,
+            'contract_version' => $this->contract_version,
+            'post_id' => $post_id,
+            'post_type' => $post->post_type,
+            'eligible' => $reason === 'eligible',
+            'reason' => $reason,
+            'review_policy' => $policy['reviewPolicy'] ?? null,
+        );
+    }
+
     public function get_knowledge_sync_status(array $input = array()): array|WP_Error
     {
         if (!class_exists('\\SmartCloud\\WPSuite\\AiKit\\KnowledgeBase\\KnowledgeSyncSettingsStore')) {
@@ -127,7 +424,7 @@ final class Provider extends Product_Provider_Base
             'outbox' => (new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncOutboxRepository())->counts(),
             'baselines' => (new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncBaselineRepository())->listAll(),
             'last_run' => get_option(\SmartCloud\WPSuite\AiKit\KnowledgeBase\BackendProfileState::optionName(\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncRuntime::LAST_RUN_OPTION), null),
-            'next_run_gmt' => ($timestamp = wp_next_scheduled(\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncRuntime::CRON_HOOK))
+            'next_run_gmt' => ($timestamp = wp_next_scheduled(\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncRuntime::CRON_HOOK, BackendProfileState::cronArgs()))
                 ? gmdate('c', $timestamp)
                 : null,
             'transport' => array(
@@ -155,6 +452,9 @@ final class Provider extends Product_Provider_Base
 
     public function request_knowledge_sync(array $input): array|WP_Error
     {
+        if ($error = $this->sync_admin_error('ai-kit.knowledge.sync')) {
+            return $error;
+        }
         if (($input['confirm_review_boundary'] ?? null) !== true) {
             return new WP_Error(
                 'smartcloud_ai_kit_knowledge_sync_confirmation_required',
@@ -181,15 +481,35 @@ final class Provider extends Product_Provider_Base
                 __('Enable at least one Knowledge Base content policy before requesting synchronization.', 'smartcloud-ai-kit')
             );
         }
+        if (array_key_exists('post_id', $input)) {
+            $explanation = $this->explain_knowledge_sync_post($input);
+            if (is_wp_error($explanation) || !$explanation['eligible']) {
+                return new WP_Error('knowledge_sync_post_unavailable', __('This post is unavailable or ineligible for Knowledge Sync.', 'smartcloud-ai-kit'), array('status' => 400));
+            }
+            $post = get_post($explanation['post_id']);
+            if (!$post instanceof \WP_Post || $post->post_type !== $explanation['post_type'] ||
+                (!current_user_can('read_post', $post->ID) && !\SmartCloud\WPSuite\AiKit\KnowledgeBase\knowledge_sync_post_is_public($post))) {
+                return new WP_Error('knowledge_sync_post_unavailable', __('This post is unavailable or ineligible for Knowledge Sync.', 'smartcloud-ai-kit'), array('status' => 400));
+            }
+            $capture = new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncCapture(
+                new KnowledgeSyncPolicyStore(), new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncOutboxRepository());
+            $capture->onAfterInsertPost($post->ID, $post, true, $post);
+        }
         $scheduled = time() + 1;
         $result = wp_schedule_single_event(
             $scheduled,
             \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncRuntime::CRON_HOOK,
-            array(true),
+            BackendProfileState::cronArgs(),
             true
         );
-        if (is_wp_error($result)) {
+        if (is_wp_error($result) && $result->get_error_code() !== 'duplicate_event') {
             return $result;
+        }
+        if ($result === false) {
+            return new WP_Error('knowledge_sync_schedule_failed', __('Knowledge Sync could not be scheduled.', 'smartcloud-ai-kit'), array('status' => 503));
+        }
+        if (is_wp_error($result)) {
+            $scheduled = wp_next_scheduled(\SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncRuntime::CRON_HOOK, BackendProfileState::cronArgs()) ?: $scheduled;
         }
         (new \SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncAuditRepository())->record(
             'ability-request',
@@ -564,6 +884,26 @@ final class Provider extends Product_Provider_Base
         return array('summarize', 'proofread', 'write', 'rewrite', 'translate');
     }
 
+    private function knowledge_sync_post_input_schema(): array
+    {
+        return array('type' => 'object', 'required' => array('post_id'), 'properties' => array(
+            'post_id' => array('type' => 'integer', 'minimum' => 1),
+        ), 'additionalProperties' => false);
+    }
+
+    private function knowledge_sync_post_output_schema(): array
+    {
+        return array('type' => 'object', 'required' => array('provider', 'contract_version', 'post_id', 'post_type', 'eligible', 'reason', 'review_policy'), 'properties' => array(
+            'provider' => array('type' => 'string'),
+            'contract_version' => array('type' => 'string'),
+            'post_id' => array('type' => 'integer'),
+            'post_type' => array('type' => 'string'),
+            'eligible' => array('type' => 'boolean'),
+            'reason' => array('type' => 'string', 'enum' => array('eligible', 'revision-or-autosave', 'policy-not-configured', 'policy-disabled', 'post-type-not-viewable', 'source-not-eligible')),
+            'review_policy' => array('type' => array('string', 'null')),
+        ), 'additionalProperties' => false);
+    }
+
     private function knowledge_sync_policy_input_schema(): array
     {
         return array(
@@ -590,6 +930,7 @@ final class Provider extends Product_Provider_Base
                     'enum' => array(true),
                     'description' => 'Literal confirmation that the request must preserve every configured manual or publish-is-approval boundary.',
                 ),
+                'post_id' => array('type' => 'integer', 'minimum' => 1, 'description' => 'Optionally recapture one eligible post before requesting the next normal sync pass.'),
             ),
             'additionalProperties' => false,
         );

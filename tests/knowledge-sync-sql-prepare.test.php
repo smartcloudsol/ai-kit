@@ -14,6 +14,7 @@ require_once $wordpress . '/wp-includes/class-wpdb.php';
 require_once __DIR__ . '/../admin/php/kb/knowledge-sync.php';
 
 function current_time(string $kind, bool $gmt = false): string { return '2026-10-12 10:00:00'; }
+function get_current_blog_id(): int { return 7; }
 function sanitize_key(string $value): string { return preg_replace('/[^a-z0-9_-]/', '', strtolower($value)); }
 function sql_prepare_expect(bool $value, string $message): void { if (!$value) { throw new RuntimeException($message); } }
 function _doing_it_wrong(mixed ...$arguments): void { throw new RuntimeException('wpdb::prepare rejected placeholder alignment.'); }
@@ -56,4 +57,10 @@ foreach (array(false, true) as $gate) {
 $repository->releaseGateWaitingCount();
 $waiting = end($wpdb->sql);
 sql_prepare_expect(str_contains($waiting, '`wp_smartcloud_ai_kit_kb_sync_release_cursors`') && !preg_match('/%[ids]/', $waiting), 'Waiting aggregate must prepare both table identifiers.');
+$repository->stalePublicUpserts();
+$candidate_sql = end($wpdb->sql);
+sql_prepare_expect(str_contains($candidate_sql, 'blog_id = 7') && str_contains($candidate_sql, "last_error_code = 'source_version_stale'"), 'Recovery candidates must belong to the active blog and stale state.');
+$repository->reopenStaleUpsert((object) ['id' => 11, 'desired_generation' => 4, 'source_sequence' => 3], 21);
+$recovery_sql = end($wpdb->sql);
+sql_prepare_expect(str_contains($recovery_sql, "source_sequence = 22, source_version = '22'") && str_contains($recovery_sql, 'id = 11 AND blog_id = 7 AND desired_generation = 4 AND source_sequence = 3') && !preg_match('/%[ids]/', $recovery_sql), 'Recovery must bind the active blog, original generation, and remote version floor.');
 echo "Knowledge-sync real WordPress SQL preparation and gate ordering: PASS\n";

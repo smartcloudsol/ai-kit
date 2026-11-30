@@ -872,7 +872,11 @@ final class KnowledgeSyncTransport
                     if ($this->registration() !== $registration) {
                         throw new KnowledgeSyncTransportException('enrollment_commit_failed', 'The new enrollment could not be stored.');
                     }
-                    $this->settings->save($settings);
+                    try {
+                        $this->settings->save($settings);
+                    } catch (KnowledgeSyncConfigurationConflict $error) {
+                        throw new KnowledgeSyncTransportException('enrollment_commit_failed', 'The new enrollment settings could not be stored.');
+                    }
                     if ($this->settings->get() !== $settings) {
                         throw new KnowledgeSyncTransportException('enrollment_commit_failed', 'The new enrollment settings could not be stored.');
                     }

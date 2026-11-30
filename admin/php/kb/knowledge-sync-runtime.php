@@ -101,7 +101,26 @@ final class KnowledgeSyncSettingsStore
     /** @param array<string, mixed> $settings
      *  @return array{includeSubsites:bool,baselinePageSize:int,transportBatchSize:int,syncIntervalMinutes:int,publicReleaseGate:string,backendBaseUrl:string,keyStorageMode:string,environment:string}
      */
-    public function save(array $settings): array
+    public function save(array $settings, ?string $revision = null): array
+    {
+        return KnowledgeSyncConfiguration::write(self::OPTION_NAME, $revision, function () use ($settings, $revision): array {
+            if ($revision !== null) {
+                $current = $this->get();
+                $settings = array_replace($current, $settings);
+                if ($current['publicReleaseGate'] === 'static-publisher' && $settings['publicReleaseGate'] === 'disabled') {
+                    foreach ((new KnowledgeSyncPolicyStore())->getAll() as $policy) {
+                        if ($policy['enabled'] && $policy['reviewPolicy'] !== 'disabled') {
+                            throw new \InvalidArgumentException('Disable a release gate with active policies in WordPress admin.');
+                        }
+                    }
+                }
+            }
+            $saved = $this->saveSettings($settings);
+            return $revision === null ? $saved : array('settings' => $saved, 'revision' => KnowledgeSyncConfiguration::revision(self::OPTION_NAME));
+        });
+    }
+
+    private function saveSettings(array $settings): array
     {
         $previous = $this->get();
         foreach (array_keys($settings) as $field) {
@@ -144,7 +163,10 @@ final class KnowledgeSyncSettingsStore
                 throw new \InvalidArgumentException('Explicitly pair the selected backend before changing an enrolled Knowledge Sync connection. The existing enrollment is preserved.');
             }
         }
-        update_option(BackendProfileState::optionName(self::OPTION_NAME), $normalized, false);
+        $option = BackendProfileState::optionName(self::OPTION_NAME);
+        if (!update_option($option, $normalized, false) && get_option($option) !== $normalized) {
+            throw new KnowledgeSyncConfigurationConflict('Knowledge Sync settings could not be saved.');
+        }
         if (
             $previous['publicReleaseGate'] === 'disabled' &&
             $normalized['publicReleaseGate'] === 'static-publisher' &&
@@ -1011,7 +1033,7 @@ final class KnowledgeSyncVocabularyService
     }
 
     /** @return array{status:string,changed?:bool,errorCode?:string} */
-    public function reconcile(): array
+    public function reconcile(?int $remote_version = null): array
     {
         if (!(bool) apply_filters('smartcloud_ai_kit_knowledge_sync_transport_available', false)) {
             return array('status' => 'transport-unavailable');
@@ -1037,11 +1059,11 @@ final class KnowledgeSyncVocabularyService
         if (!is_array($stored)) {
             $stored = array();
         }
-        if (hash_equals((string) ($stored['fingerprint'] ?? ''), $fingerprint)) {
+        if ($remote_version === null && hash_equals((string) ($stored['fingerprint'] ?? ''), $fingerprint)) {
             return array('status' => 'unchanged', 'changed' => false);
         }
 
-        $version = max(0, absint($stored['sourceVersion'] ?? 0)) + 1;
+        $version = max(0, absint($stored['sourceVersion'] ?? 0), $remote_version ?? 0) + 1;
         $input = array_merge($desired, array('sourceVersion' => (string) $version));
         $response = apply_filters(
             'smartcloud_ai_kit_knowledge_sync_dispatch_vocabulary',
@@ -1284,6 +1306,7 @@ final class KnowledgeSyncRuntime
     private const FULL_RESYNC_REQUEST_LOCK = 'smartcloud_ai_kit_kb_sync_full_resync_request_lock';
     private const DRIFT_CHECK_OPTION = 'smartcloud_ai_kit_kb_sync_last_drift_check';
     private const DRIFT_CURSOR_OPTION = 'smartcloud_ai_kit_kb_sync_drift_cursor';
+    private const VERSION_RECOVERY_CURSOR_OPTION = 'smartcloud_ai_kit_kb_sync_version_recovery_cursor';
     private const MASS_DELETE_MINIMUM = 10;
     private const MASS_DELETE_RATIO = 0.5;
 
@@ -1817,8 +1840,13 @@ final class KnowledgeSyncRuntime
                             $service->reconcilePage($post_type, $settings['baselinePageSize'])
                         );
                     }
-                    $vocabulary = (new KnowledgeSyncVocabularyService())->reconcile();
+                    $vocabulary_service = new KnowledgeSyncVocabularyService();
+                    $vocabulary = $vocabulary_service->reconcile();
                     if ($vocabulary['status'] !== 'transport-unavailable') {
+                        $recovery = $this->recoverStaleVersions($policies, $vocabulary_service, $vocabulary);
+                        if ($recovery !== null) {
+                            $results[] = array_merge(array('blogId' => $blog_id, 'operation' => 'source-version-recovery'), $recovery);
+                        }
                         $results[] = array_merge(
                             array('blogId' => $blog_id, 'operation' => 'metadata-vocabulary'),
                             $vocabulary
@@ -2160,6 +2188,71 @@ final class KnowledgeSyncRuntime
             'queuedRepairs' => $queued,
             'orphanRemoteSources' => $orphaned,
         );
+    }
+
+    /** Advance discovery by one page per pass. The signed manifest is bound to this WordPress enrollment. */
+    private function recoverStaleVersions(KnowledgeSyncPolicyStore $policies, KnowledgeSyncVocabularyService $service, array &$vocabulary): ?array
+    {
+        $outbox = new KnowledgeSyncOutboxRepository();
+        $blog = get_current_blog_id();
+        $candidates = array();
+        $rows = KnowledgeSyncPublicReleaseGate::enabled() ? array() : $outbox->stalePublicUpserts();
+        foreach ($rows as $row) {
+            $policy = $policies->getForPostType($row->post_type);
+            if (!empty($policy['enabled']) && $policy['reviewPolicy'] === 'wordpress-publish-is-approval') {
+                $candidates[$blog . '#' . $row->post_type . '#' . $row->post_id] = $row;
+            }
+        }
+        $vocabulary_stale = ($vocabulary['errorCode'] ?? '') === 'source_version_stale';
+        $option = BackendProfileState::optionName(self::VERSION_RECOVERY_CURSOR_OPTION);
+        if (!$vocabulary_stale && $candidates === array()) {
+            if (get_option($option, null) !== null) {
+                delete_option($option);
+            }
+            return null;
+        }
+
+        $cursor = get_option($option, null);
+        try {
+            $remote = KnowledgeSyncTransport::create()->verifyStatus(is_string($cursor) ? $cursor : null, 100);
+        } catch (KnowledgeSyncTransportException $error) {
+            if ($cursor !== null) {
+                delete_option($option);
+            }
+            return array('status' => 'retry', 'errorCode' => $error->errorCode);
+        }
+        $manifest = $remote['manifest'] ?? array();
+        if (($manifest['status'] ?? '') !== 'available') {
+            return array('status' => 'retry', 'errorCode' => 'source_manifest_unavailable');
+        }
+        $reopened = 0;
+        foreach ($manifest['sources'] ?? array() as $source) {
+            $key = $source['sourceKey'] ?? '';
+            $version = $source['sourceVersion'] ?? 0;
+            if (!is_string($key) || !is_int($version) || $version < 1 || $version >= 9007199254740991) {
+                continue;
+            }
+            if ($vocabulary_stale && $key === 'vocabulary#' . $blog) {
+                $vocabulary = $service->reconcile($version);
+                continue;
+            }
+            $row = $candidates[$key] ?? null;
+            if ($row === null) {
+                continue;
+            }
+            $post = get_post((int) $row->post_id);
+            if ($post instanceof \WP_Post && $post->post_type === $row->post_type && knowledge_sync_post_is_public($post)
+                && $outbox->reopenStaleUpsert($row, $version)) {
+                $reopened++;
+            }
+        }
+        $next = $manifest['nextPageToken'] ?? null;
+        if (is_string($next) && $next !== '' && $next !== $cursor) {
+            update_option($option, $next, false);
+        } else {
+            delete_option($option);
+        }
+        return array('status' => 'checked', 'reopened' => $reopened);
     }
 
     /** @return array<string, mixed>|null */

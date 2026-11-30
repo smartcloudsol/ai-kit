@@ -1007,6 +1007,8 @@ class Admin
         }
         try {
             $policy = $this->knowledge_sync_policies->saveForPostType($post_type, $body);
+        } catch (KnowledgeSyncConfigurationConflict $error) {
+            return new \WP_Error('smartcloud_ai_kit_knowledge_sync_conflict', $error->getMessage(), array('status' => 409));
         } catch (\InvalidArgumentException $error) {
             return new \WP_Error(
                 'smartcloud_ai_kit_knowledge_sync_invalid_policy',
@@ -1035,6 +1037,8 @@ class Admin
         }
         try {
             $settings = $this->knowledge_sync_settings->save($body);
+        } catch (KnowledgeSyncConfigurationConflict $error) {
+            return new \WP_Error('smartcloud_ai_kit_knowledge_sync_conflict', $error->getMessage(), array('status' => 409));
         } catch (\InvalidArgumentException $error) {
             return new \WP_Error(
                 'smartcloud_ai_kit_knowledge_sync_invalid_settings',
@@ -1102,7 +1106,7 @@ class Admin
             'lastRun' => get_option(BackendProfileState::optionName(KnowledgeSyncRuntime::LAST_RUN_OPTION), null),
             'fullResync' => $this->knowledge_sync_runtime->fullResyncStatus(),
             'vocabulary' => get_option(BackendProfileState::optionName('smartcloud_ai_kit_kb_sync_vocabulary_state'), null),
-            'nextRunGmt' => ($timestamp = wp_next_scheduled(KnowledgeSyncRuntime::CRON_HOOK))
+            'nextRunGmt' => ($timestamp = wp_next_scheduled(KnowledgeSyncRuntime::CRON_HOOK, BackendProfileState::cronArgs()))
                 ? gmdate('c', $timestamp)
                 : null,
             'availablePostTypes' => $post_types,
