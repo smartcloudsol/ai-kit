@@ -2,9 +2,9 @@
 Contributors: smartcloud
 Tags: ai, chatbot, semantic search, knowledge base, summarizer
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 1.7.15
+Stable tag: 1.7.17
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: smartcloud-ai-kit
@@ -195,6 +195,13 @@ AI-Kit Pro includes additional functionality such as the chatbot, DocSearch, bac
 
 == Changelog ==
 
+= 1.7.17 =
+* Test local block editor and frontend compatibility with WordPress 7.2 RC4.
+
+= 1.7.16 =
+* Add scoped MCP tools to review and update Answers chatbot presentation settings.
+* Fix the presentation review response to include its required provider and contract version.
+
 = 1.7.15 =
 * Add MCP tools for knowledge synchronization settings, prompts and metadata management.
 
@@ -253,23 +260,6 @@ AI-Kit Pro includes additional functionality such as the chatbot, DocSearch, bac
 * Update AI Kit Core to 1.5.26, UI to 1.5.44 and shared Hub to 2.7.0. Installing the plugin does not deploy or migrate a backend.
 
 Full release history and detailed upgrade guidance: https://github.com/smartcloudsol/ai-kit/blob/main/CHANGELOG-HISTORY.md
-
-= 1.6.11 =
-* Keep visitor-confirmed shipping forms compact, with responsive fields and expandable optional address fields that retain their values.
-* On compatible backends, select a source-provided delivery country by its localized name and show clearer shipping-check and estimate labels with expandable supplementary details.
-* Translate new frontend controls through all supported UI catalogs while preserving product names, source values and the separate answer language.
-* Negotiate visitor-action v2 for HTTP, streaming and saved results while retaining legacy backend compatibility and explicit visitor confirmation before a shipping calculation.
-* Update AI Kit Core to 1.5.25 and UI to 1.5.43; retain Hub 2.6.1. Backend deployment and static-asset publication remain separate operator steps.
-
-= 1.6.10 =
-* Make display-template creation explicit, show readable multi-content-type sources and suggest approved field pointers without changing source permissions.
-* Edit template mappings, tool workflow inputs and steps, suggested visitor actions and MCP tools in compact lists with independent private drafts and explicit Apply/Cancel controls. Keep multiple collapsible editors open while adding, applying, moving or removing sibling rows.
-* Close unchanged rows immediately and confirm discarding modified rows on Cancel or collapse. Keep header enable switches independent of form edits, reserve distinct pending-row IDs, enforce list limits across pending additions, and prevent stale drafts from overwriting externally changed or removed rows.
-* Use a single local confirmation for removal and discarded changes; keep nested Escape handling scoped to the active editor.
-* Fix duplicate WordPress checkbox marks in dialogs and align row inputs even when labels wrap onto several lines.
-* Clarify automatic Knowledge Sync, manual source review and metadata layers; protect unsaved content policies when switching content types and distinguish field inspection from approval.
-* Honor explicitly excluded KB sections during automatic template rendering and nested content conversion without hiding those sections on the public page.
-* Keep AI Kit Core 1.5.24, UI 1.5.42 and Hub 2.6.1. The separate filtered-page, source-count and answer-recovery backend corrections require orchestration v1.0.130 or equivalent.
 
 Earlier releases and detailed upgrade guidance: [full changelog](https://github.com/smartcloudsol/ai-kit/blob/main/CHANGELOG-HISTORY.md).
 

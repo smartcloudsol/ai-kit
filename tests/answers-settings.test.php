@@ -7,6 +7,11 @@ $connection = ['accountId'=>'workspace-1', 'siteId'=>'site-1', 'siteKey'=>'fixtu
 $remote = ['accountId'=>'workspace-1', 'siteId'=>'site-1', 'subscriptionType'=>'pro', 'settings'=>['enableChatbot'=>false, 'chatbot'=>['title'=>'Original', 'language'=>'fr', 'starterQuestions'=>['Keep this?'], 'futureField'=>['retain'=>true]], 'futureConfig'=>['retain'=>true], 'backendBaseUrl'=>'']];
 function __(string $text, string $domain): string { return $text; }
 function current_user_can(string $cap): bool { return $GLOBALS['allowed']; }
+function add_action(...$args): void {}
+function add_filter(...$args): void {}
+function trailingslashit(string $value): string { return rtrim($value, '/\\') . '/'; }
+function sanitize_key(string $value): string { return preg_replace('/[^a-z0-9_-]/', '', strtolower($value)); }
+function wp_register_ability(string $name, array $args): bool { $GLOBALS['registered_answers_abilities'][$name] = $args; return true; }
 function get_option(string $key, mixed $default = false): mixed { return $key === 'smartcloud-wpsuite/site-settings' ? $GLOBALS['connection'] : $default; }
 function home_url(string $path): string { return 'https://dev.example.test/site-home' . $path; }
 function admin_url(string $path): string { return 'https://dev.example.test/wordpress/wp-admin/' . $path; }
@@ -113,6 +118,25 @@ foreach (array('http://bad.example.test', 'https://user:secret@bad.example.test'
     check(\SmartCloud\WPSuite\AiKit\SiteSettingsTransport::connection() instanceof WP_Error, 'Invalid explicit API never falls back to a host-selected backend.');
 }
 $connection = $legacy_connection; unset($GLOBALS['answers_site_url']);
+require __DIR__ . '/../../common/wpsuite-admin/php/abilities.php';
+require __DIR__ . '/../includes/abilities-provider.php';
+$provider = new \SmartCloud\WPSuite\AiKit\Abilities\Provider();
+$provider->register_abilities();
+$ability = $GLOBALS['registered_answers_abilities']['smartcloud-ai-kit/review-chatbot-presentation'];
+$review = $ability['execute_callback'];
+$connected = $review([]);
+check($connected['connected'] && $connected['provider'] === 'smartcloud-ai-kit', 'MCP presentation reads include their provider.');
+$preview = $review(['proposal' => ['revision' => $connected['revision'], 'values' => ['title' => 'Preview']]]);
+check($preview['changed_fields'] === ['title'], 'MCP reviews return changed fields.');
+$connection = [];
+$disconnected = $review([]);
+check($disconnected['connected'] === false, 'Disconnected presentation is an ordinary result.');
+foreach ([$connected, $preview, $disconnected] as $output) {
+    foreach ($ability['output_schema']['required'] as $name) {
+        check(is_string($output[$name] ?? null), 'MCP presentation satisfies required output field ' . $name . '.');
+    }
+}
+$connection = $legacy_connection;
 $count = count($requests);
 $allowed = false; check(AnswersSettings::read() instanceof WP_Error && AnswersSettings::save(request('', ['title'=>'No'])) instanceof WP_Error && count($requests) === $count, 'Denied administrators cannot read or mutate cloud configuration.');
 echo "Answers settings: $checks checks passed.\n";

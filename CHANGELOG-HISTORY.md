@@ -4,6 +4,23 @@ This archive preserves the original changelog and upgrade guidance verbatim. The
 
 == Changelog ==
 
+= 1.6.11 =
+* Keep visitor-confirmed shipping forms compact, with responsive fields and expandable optional address fields that retain their values.
+* On compatible backends, select a source-provided delivery country by its localized name and show clearer shipping-check and estimate labels with expandable supplementary details.
+* Translate new frontend controls through all supported UI catalogs while preserving product names, source values and the separate answer language.
+* Negotiate visitor-action v2 for HTTP, streaming and saved results while retaining legacy backend compatibility and explicit visitor confirmation before a shipping calculation.
+* Update AI Kit Core to 1.5.25 and UI to 1.5.43; retain Hub 2.6.1. Backend deployment and static-asset publication remain separate operator steps.
+
+= 1.6.10 =
+* Make display-template creation explicit, show readable multi-content-type sources and suggest approved field pointers without changing source permissions.
+* Edit template mappings, tool workflow inputs and steps, suggested visitor actions and MCP tools in compact lists with independent private drafts and explicit Apply/Cancel controls. Keep multiple collapsible editors open while adding, applying, moving or removing sibling rows.
+* Close unchanged rows immediately and confirm discarding modified rows on Cancel or collapse. Keep header enable switches independent of form edits, reserve distinct pending-row IDs, enforce list limits across pending additions, and prevent stale drafts from overwriting externally changed or removed rows.
+* Use a single local confirmation for removal and discarded changes; keep nested Escape handling scoped to the active editor.
+* Fix duplicate WordPress checkbox marks in dialogs and align row inputs even when labels wrap onto several lines.
+* Clarify automatic Knowledge Sync, manual source review and metadata layers; protect unsaved content policies when switching content types and distinguish field inspection from approval.
+* Honor explicitly excluded KB sections during automatic template rendering and nested content conversion without hiding those sections on the public page.
+* Keep AI Kit Core 1.5.24, UI 1.5.42 and Hub 2.6.1. The separate filtered-page, source-count and answer-recovery backend corrections require orchestration v1.0.130 or equivalent.
+
 = 1.6.9 =
 * Structured sources: Review explicit plain-text, HTML or Markdown formats with a compatible backend. Preserve original values; declared HTML defaults to readable plain text. Separately opt a structured display template into restricted rich-text formatting without enabling links, images or raw HTML.
 * Configure authenticated Shopify Storefront reads for supported product, option, price and inventory filters; report incomplete or unsupported coverage honestly.

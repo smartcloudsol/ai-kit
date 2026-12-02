@@ -241,7 +241,8 @@ final class Provider extends Product_Provider_Base
         if (is_wp_error($saved)) {
             return $saved;
         }
-        $result = array_intersect_key($saved, array_fill_keys(array('connected', 'revision', 'values', 'backend_configured'), true));
+        $result = array('provider' => $this->provider_id, 'contract_version' => $this->contract_version)
+            + array_intersect_key($saved, array_fill_keys(array('connected', 'revision', 'values', 'backend_configured'), true));
         if ($proposal !== null) {
             if (!$saved['connected'] || !hash_equals($saved['revision'], $proposal['revision'])) {
                 return new WP_Error('ai_kit_presentation_conflict', __('Reload the saved chatbot presentation before reviewing a change.', 'smartcloud-ai-kit'), array('status' => 409));
