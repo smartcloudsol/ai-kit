@@ -1244,6 +1244,7 @@ class Admin
                     'enrollment_identity_mismatch',
                     'enrollment_backend_unverified',
                     'enrollment_backend_mismatch',
+                    'commerce_policy_binding_mismatch',
                     'enrollment_changed',
                     'enrollment_busy',
                     'already_enrolled',

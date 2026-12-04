@@ -21,18 +21,30 @@ final class StaticExportFixtureAdmin
 
 class_alias(StaticExportFixtureAdmin::class, 'SmartCloud\\WPSuite\\AiKit\\Admin');
 
+final class StaticExportFixtureBackendProfiles
+{
+    public static function settings(): ?object { return $GLOBALS['fixture_profile'] ?? null; }
+}
+class_alias(StaticExportFixtureBackendProfiles::class, 'SmartCloud\\WPSuite\\Hub\\BackendProfiles');
+
 $GLOBALS['fixture_admin'] = false;
 $GLOBALS['fixture_plural'] = array();
 $GLOBALS['fixture_singular'] = null;
 $GLOBALS['fixture_scripts'] = array();
 $GLOBALS['fixture_style_calls'] = 0;
 $GLOBALS['fixture_enqueued'] = array();
+$GLOBALS['fixture_registered'] = array();
 
 function add_action(...$args): void {}
 function wp_script_is(string $handle, string $status): bool { return $handle === 'smartcloud-wpsuite-main-script'; }
-function wp_enqueue_script(string $handle, string $src, array $dependencies, ...$args): void
+function get_option(string $name): mixed { return false; }
+function wp_register_script(string $handle, string $src, array $dependencies, ...$args): void
 {
-    $GLOBALS['fixture_enqueued'][$handle] = $dependencies;
+    $GLOBALS['fixture_registered'][$handle] = $dependencies;
+}
+function wp_enqueue_script(string $handle): void
+{
+    $GLOBALS['fixture_enqueued'][$handle] = $GLOBALS['fixture_registered'][$handle];
 }
 function is_admin(): bool { return $GLOBALS['fixture_admin']; }
 function apply_filters(string $hook, $default)
@@ -89,16 +101,19 @@ try {
     $plugin = $reflection->newInstanceWithoutConstructor();
     $reflection->getProperty('admin')->setValue($plugin, new StaticExportFixtureAdmin());
 
-    $enqueueRuntime = $reflection->getMethod('enqueueMainRuntimeScript');
     mkdir($fixturePath . 'main');
     file_put_contents($fixturePath . 'main/index.asset.php', "<?php return array('dependencies' => array('fixture-explicit-dependency'));\n");
-    $enqueueRuntime->invoke($plugin, true);
+    $plugin->enqueueFrontendAssets();
+    expect($GLOBALS['fixture_enqueued'] === array(), 'An unrelated frontend page does not enqueue AI Kit.');
+    expect(in_array('smartcloud-ai-kit-main-script', $GLOBALS['fixture_registered']['smartcloud-ai-kit-view-script'], true), 'Rendered blocks and shortcodes still pull in the runtime.');
+    $GLOBALS['fixture_profile'] = (object) array('subscriber' => true);
+    $plugin->enqueueFrontendAssets();
     $frontendDeps = $GLOBALS['fixture_enqueued']['smartcloud-ai-kit-main-script'];
     expect(in_array('fixture-explicit-dependency', $frontendDeps, true), 'Frontend retains generated asset dependencies.');
     expect(in_array('smartcloud-wpsuite-webcrypto-vendor', $frontendDeps, true), 'Frontend retains crypto.');
     expect(in_array('smartcloud-wpsuite-main-script', $frontendDeps, true), 'Frontend retains the registered Hub runtime.');
     expect(!in_array('smartcloud-wpsuite-amplify-vendor', $frontendDeps, true), 'Frontend does not force the unused Amplify vendor.');
-    $enqueueRuntime->invoke($plugin, false);
+    $plugin->enqueueAdminRuntimeAssets();
     $adminDeps = $GLOBALS['fixture_enqueued']['smartcloud-ai-kit-main-script'];
     expect(in_array('smartcloud-wpsuite-amplify-vendor', $adminDeps, true), 'Admin and editor retain Amplify.');
     expect(in_array('smartcloud-wpsuite-mantine-vendor', $adminDeps, true), 'Admin and editor retain Mantine.');

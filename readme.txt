@@ -4,7 +4,7 @@ Tags: ai, chatbot, semantic search, knowledge base, summarizer
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 1.7.17
+Stable tag: 1.7.18
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: smartcloud-ai-kit
@@ -194,6 +194,11 @@ The bundled WP Suite Hub admin originates from the `wpsuite-admin/` module in ht
 AI-Kit Pro includes additional functionality such as the chatbot, DocSearch, backend processing, and the frontend Feature block/shortcode experience. The code that enables these paid-only features is distributed to Pro users but is not published in the public repository.
 
 == Changelog ==
+
+= 1.7.18 =
+* Load the frontend runtime for AI Kit content and the site-wide assistant.
+* Add External Answers access configuration for compatible cloud deployments.
+* Explain Commerce site binding conflicts during Knowledge Sync pairing.
 
 = 1.7.17 =
 * Test local block editor and frontend compatibility with WordPress 7.2 RC4.

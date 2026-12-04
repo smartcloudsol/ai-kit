@@ -1136,6 +1136,12 @@ final class KnowledgeSyncTransport
             $code = isset($decoded['code']) && is_string($decoded['code'])
                 ? sanitize_key($decoded['code'])
                 : 'backend_rejected';
+            if ($code === 'commerce_policy_binding_mismatch') {
+                throw new KnowledgeSyncTransportException(
+                    'commerce_policy_binding_mismatch',
+                    esc_html__('The AI Kit backend is configured for a different Commerce site. Review the Cloud Deployment and site binding before pairing again.', 'smartcloud-ai-kit')
+                );
+            }
             // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is a machine-readable exception code normalized with sanitize_key above, not rendered HTML.
             throw new KnowledgeSyncTransportException($code, 'The knowledge-sync backend rejected the request.');
         }

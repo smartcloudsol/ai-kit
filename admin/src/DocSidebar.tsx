@@ -912,6 +912,21 @@ const pages: Record<AiKitAdminPage, ReactNode> = {
         opt into safe rich-text formatting; otherwise display stays plain text.
       </Text>
 
+      <Title order={3} mt="md" id="kb-external-answers">
+        <span className="highlightable">External Answers access</span>
+      </Title>
+      <Text>
+        Use the Answers MCP URL to connect an AI client with the dedicated
+        Cognito registration. Load the policy for the active site and backend.
+        Choose the audience and operations, then approve individual Knowledge
+        Sync sources by source ID and accepted version.
+      </Text>
+      <Text>
+        Commerce members can access reviewed sources within their current
+        entitlement groups. Approve a new version after a document changes.
+        Remove an entry to withdraw its external access or switch the entire
+        channel off here.
+      </Text>
       <Title order={3} mt="md" id="kb-settings-base-url">
         <span className="highlightable">Base URL Override</span>
       </Title>

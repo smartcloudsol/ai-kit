@@ -5,7 +5,7 @@
  * Description:       Help visitors find answers in your content with a chatbot and semantic search. Pro connects to your own AI backend; free tools support on-device editor and media workflows.
  * Requires at least: 6.9
  * Requires PHP:      8.1
- * Version:           1.7.17
+ * Version:           1.7.18
  * Author:            Smart Cloud Solutions Inc.
  * Author URI:        https://smart-cloud-solutions.com
  * License:           MIT
@@ -17,7 +17,7 @@
 
 namespace SmartCloud\WPSuite\AiKit;
 
-const VERSION = '1.7.17';
+const VERSION = '1.7.18';
 const DB_VERSION = '1.4.3';
 
 if (!defined('ABSPATH')) {
@@ -653,9 +653,9 @@ final class AiKit
     }
 
     /**
-     * Enqueue inline scripts that expose PHP constants to JS.
+     * Register the runtime so a rendered block or shortcode can load it as a dependency.
      */
-    private function enqueueMainRuntimeScript(bool $frontend = false): void
+    private function registerMainRuntimeScript(bool $frontend = false): void
     {
         $main_script_asset = array();
         if (file_exists(filename: SMARTCLOUD_AI_KIT_PATH . 'main/index.asset.php')) {
@@ -673,9 +673,13 @@ final class AiKit
             $main_script_dependencies[] = 'smartcloud-wpsuite-main-script';
         }
         $main_script_asset['dependencies'] = array_values(array_unique($main_script_dependencies));
-        wp_enqueue_script('smartcloud-ai-kit-main-script', SMARTCLOUD_AI_KIT_URL . 'main/index.js', $main_script_asset['dependencies'], SMARTCLOUD_AI_KIT_VERSION, array('in_footer' => true, 'strategy' => 'defer'));
-        //wp_enqueue_style('smartcloud-ai-kit-main-style', SMARTCLOUD_AI_KIT_URL . 'main/index.css', array(), SMARTCLOUD_AI_KIT_VERSION);
-        //add_editor_style(SMARTCLOUD_AI_KIT_URL . 'main/index.css');
+        wp_register_script('smartcloud-ai-kit-main-script', SMARTCLOUD_AI_KIT_URL . 'main/index.js', $main_script_asset['dependencies'], SMARTCLOUD_AI_KIT_VERSION, array('in_footer' => true, 'strategy' => 'defer'));
+    }
+
+    private function enqueueMainRuntimeScript(): void
+    {
+        $this->registerMainRuntimeScript();
+        wp_enqueue_script('smartcloud-ai-kit-main-script');
     }
 
     private function registerFormViewAssets(): void
@@ -766,9 +770,15 @@ var WpSuite = __aikitGlobal.WpSuite;
 
     public function enqueueFrontendAssets(): void
     {
-        $this->enqueueMainRuntimeScript(true);
+        $this->registerMainRuntimeScript(true);
         $this->registerFormViewAssets();
-        if (class_exists('\\Elementor\\Plugin')) wp_enqueue_script('smartcloud-ai-kit-view-script');
+        $profile = \SmartCloud\WPSuite\Hub\BackendProfiles::settings();
+        $settings = $profile ?? (get_option('smartcloud-wpsuite/site-settings') ?: get_option('hub-for-wpsuiteio/site-settings'));
+        $subscriber = (bool) (((array) $settings)['subscriber'] ?? false);
+        // The global chatbot reads the authenticated site configuration in the browser.
+        if (apply_filters('smartcloud_ai_kit_load_frontend_runtime', $subscriber)) {
+            wp_enqueue_script('smartcloud-ai-kit-main-script');
+        }
     }
 
     public function enqueueAdminRuntimeAssets(): void
