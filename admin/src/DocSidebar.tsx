@@ -916,16 +916,22 @@ const pages: Record<AiKitAdminPage, ReactNode> = {
         <span className="highlightable">External Answers access</span>
       </Title>
       <Text>
-        Use the Answers MCP URL to connect an AI client with the dedicated
-        Cognito registration. Load the policy for the active site and backend.
-        Choose the audience and operations, then approve individual Knowledge
-        Sync sources by source ID and accepted version.
+        External Answers shares selected knowledge with external AI clients.
+        The panel loads the settings for the active site and backend when
+        opened. Public access works without sign-in. OAuth access requires a
+        dedicated Cognito client and supports signed-in clients and Commerce members.
       </Text>
       <Text>
-        Commerce members can access reviewed sources within their current
-        entitlement groups. Approve a new version after a document changes.
-        Remove an entry to withdraw its external access or switch the entire
-        channel off here.
+        Choose the allowed operations and add synced sources by title. The
+        selection records each source's delivered version. When the source
+        changes, approve the new version explicitly. Read-only tools come from
+        the active Answers conversation profile.
+      </Text>
+      <Text>
+        Save to apply changes, then copy the Answers MCP URL into the AI client.
+        To withdraw access, remove the source or switch the channel off and save.
+        This panel controls the external endpoint. The site chatbot and DocSearch
+        have their own settings.
       </Text>
       <Title order={3} mt="md" id="kb-settings-base-url">
         <span className="highlightable">Base URL Override</span>

@@ -34,6 +34,9 @@ module.exports = function () {
   const config = {
     ...defaultConfig,
     entry: {
+      ...(process.env.WPSUITE_PREMIUM === "true" && {
+        "mcp-settings-adapter": [path.resolve(process.cwd(), "src/paid-features/kb-admin/mcp-settings-adapter.ts")],
+      }),
       "backend-readiness": [path.resolve(process.cwd(), "src", "backend-readiness-entry.ts")],
       index: [
         path.resolve(process.cwd(), "src", "index.tsx"),

@@ -587,15 +587,22 @@ final class Provider extends Product_Provider_Base
             return new WP_Error('smartcloud_ai_kit_component_not_available', __('Unknown AI-Kit component.', 'smartcloud-ai-kit'));
         }
 
+        $semantic_schema = array(
+            'type' => 'object',
+            'description' => 'AI-Kit semantic attributes. Fixed block attributes are derived from the current block.json files.',
+            'additionalProperties' => true,
+        );
+        if ($component === 'feature') {
+            $semantic_schema['properties'] = array(
+                'mode' => array('type' => 'string', 'enum' => $this->supported_feature_modes(), 'default' => 'summarize'),
+            );
+        }
+
         return array(
             'provider' => $this->provider_id,
             'contract_version' => $this->contract_version,
             'component' => $component,
-            'semantic_schema' => array(
-                'type' => 'object',
-                'description' => 'AI-Kit semantic attributes. Fixed block attributes are derived from the current block.json files.',
-                'additionalProperties' => true,
-            ),
+            'semantic_schema' => $semantic_schema,
             'block_contract' => $this->component_contract($component),
         );
     }

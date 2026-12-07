@@ -23,7 +23,7 @@ function __(string $text, string $domain = ''): string { return $text; }
 final class KnowledgeSyncRealPrepareFixture extends wpdb
 {
     public array $sql = array();
-    public function __construct() { $this->prefix = 'wp_'; }
+    public function __construct() { $this->prefix = 'wp_'; $this->posts = 'wp_posts'; }
     // Override only connection-dependent escaping and execution, NOT prepare.
     public function _real_escape($value) { return addslashes((string) $value); }
     public function add_placeholder_escape($query) { return $query; }
@@ -63,4 +63,15 @@ sql_prepare_expect(str_contains($candidate_sql, 'blog_id = 7') && str_contains($
 $repository->reopenStaleUpsert((object) ['id' => 11, 'desired_generation' => 4, 'source_sequence' => 3], 21);
 $recovery_sql = end($wpdb->sql);
 sql_prepare_expect(str_contains($recovery_sql, "source_sequence = 22, source_version = '22'") && str_contains($recovery_sql, 'id = 11 AND blog_id = 7 AND desired_generation = 4 AND source_sequence = 3') && !preg_match('/%[ids]/', $recovery_sql), 'Recovery must bind the active blog, original generation, and remote version floor.');
+$repository->listAnswersSources(['page', 'post'], [], "What's new_?", 40, [], 13);
+$public_sources = end($wpdb->sql);
+sql_prepare_expect(str_contains($public_sources, "o.blog_id = 7 AND o.state = 'complete' AND o.desired_operation = 'upsert'") &&
+    str_contains($public_sources, "p.post_password = '' AND o.post_type IN ('page', 'post') AND p.post_status = 'publish' AND o.post_id < 40") &&
+    str_contains($public_sources, "p.post_title LIKE '%What\\'s new\\\\_?%'") &&
+    str_contains($public_sources, 'INNER JOIN `wp_posts`') && str_ends_with($public_sources, 'ORDER BY o.post_id DESC LIMIT 13'),
+    'Public Answers search must be scoped, escaped and bounded to delivered, public sources.');
+$repository->listAnswersSources(['page'], [19], '', 0, [11, 19], 33);
+$member_sources = end($wpdb->sql);
+sql_prepare_expect(str_contains($member_sources, "(p.post_status = 'private' AND p.ID IN (19))") &&
+    str_contains($member_sources, 'o.post_id IN (11, 19)'), 'Member source lookups must include only specifically approved private page IDs.');
 echo "Knowledge-sync real WordPress SQL preparation and gate ordering: PASS\n";

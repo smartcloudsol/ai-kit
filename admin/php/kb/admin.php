@@ -919,6 +919,19 @@ class Admin
             'permission_callback' => [$this, 'checkManagePermission'],
         ]);
 
+        register_rest_route($namespace, '/kb/knowledge-sync/answers-sources', [
+            'methods' => 'GET',
+            'callback' => [$this, 'restGetAnswersSources'],
+            'permission_callback' => [$this, 'checkManagePermission'],
+            'args' => [
+                'profile' => ['type' => 'string', 'pattern' => '^[a-z0-9_-]{1,64}$', 'required' => true],
+                'search' => ['type' => 'string', 'maxLength' => 100, 'default' => ''],
+                'before' => ['type' => 'integer', 'minimum' => 1],
+                'selected' => ['type' => 'string', 'pattern' => '^[0-9,]{1,512}$'],
+                'members' => ['type' => 'boolean', 'default' => false],
+            ],
+        ]);
+
         register_rest_route($namespace, '/kb/knowledge-sync/run', [
             'methods' => 'POST',
             'callback' => [$this, 'restRunKnowledgeSync'],
@@ -1022,7 +1035,15 @@ class Admin
 
     public function restGetKnowledgeSyncSettings(): \WP_REST_Response
     {
-        return new \WP_REST_Response(array('settings' => $this->knowledge_sync_settings->get()), 200);
+        $url = wp_parse_url(KnowledgeSyncDocumentMetadata::applyBaseUrlOverride(home_url('/')));
+        $origin = ($url['scheme'] ?? '') === 'https' && str_contains($url['host'] ?? '', '.') &&
+            !isset($url['user']) && !isset($url['pass']) && (!isset($url['port']) || $url['port'] === 443)
+            ? 'https://' . strtolower($url['host'])
+            : null;
+        return new \WP_REST_Response(array(
+            'settings' => $this->knowledge_sync_settings->get(),
+            'publicOrigin' => $origin,
+        ), 200);
     }
 
     public function restUpdateKnowledgeSyncSettings(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
@@ -1047,6 +1068,63 @@ class Admin
             );
         }
         return new \WP_REST_Response(array('settings' => $settings), 200);
+    }
+
+    public function restGetAnswersSources(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
+    {
+        $post_types = array();
+        $profiles = array();
+        foreach ($this->knowledge_sync_policies->getAll() as $name => $policy) {
+            $type = get_post_type_object($name);
+            if (!$policy['enabled'] || $policy['reviewPolicy'] === 'disabled' || !knowledge_sync_post_type_is_viewable($type)) {
+                continue;
+            }
+            $profiles[] = $policy['documentProfile'];
+            if ($policy['documentProfile'] === $request['profile']) {
+                $post_types[$name] = $type->labels->singular_name;
+            }
+        }
+        $private_ids = $request['members'] ? array_keys(knowledge_sync_private_articles()) : array();
+        $selected = $request['selected'] ? array_slice(wp_parse_id_list($request['selected']), 0, 32) : array();
+        $limit = $selected ? 32 : 12;
+        $rows = $this->knowledge_sync_outbox->listAnswersSources(
+            array_keys($post_types), $private_ids,
+            sanitize_text_field($request['search']), (int) $request['before'], $selected, $limit + 1
+        );
+        if ($rows === null) {
+            return new \WP_Error('smartcloud_ai_kit_answers_sources_unavailable',
+                __('Could not read the Knowledge Sync source catalogue.', 'smartcloud-ai-kit'), ['status' => 503]);
+        }
+        $sources = array();
+        foreach (array_slice($rows, 0, $limit) as $row) {
+            $post = get_post((int) $row->post_id);
+            if ($post === null || $post->post_type !== $row->post_type ||
+                (!knowledge_sync_post_is_public($post) && (!$request['members'] || knowledge_sync_private_article($post) === null))) {
+                continue;
+            }
+            $metadata = KnowledgeSyncDocumentMetadata::resolve($post);
+            $url = !empty($row->publisher_gate_required) && !empty($row->last_public_url) && !$metadata['hasExplicitPostUrl']
+                ? KnowledgeSyncDocumentMetadata::applyBaseUrlOverride($row->last_public_url)
+                : $metadata['canonicalUrl'];
+            $url_parts = wp_parse_url($url);
+            $origin = ($url_parts['scheme'] ?? '') === 'https' && str_contains($url_parts['host'] ?? '', '.') &&
+                !isset($url_parts['user']) && !isset($url_parts['pass'])
+                ? 'https://' . strtolower($url_parts['host']) .
+                    (isset($url_parts['port']) && $url_parts['port'] !== 443 ? ':' . $url_parts['port'] : '')
+                : null;
+            $sources[] = [
+                'id' => $row->blog_id . '#' . $row->post_type . '#' . $row->post_id,
+                'version' => (int) $row->source_version,
+                'title' => html_entity_decode($metadata['title'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                'type' => $post_types[$row->post_type],
+                'origin' => $origin,
+            ];
+        }
+        return rest_ensure_response([
+            'sources' => $sources,
+            'profiles' => array_values(array_unique($profiles)),
+            'next' => count($rows) > $limit ? (int) $rows[$limit - 1]->post_id : null,
+        ]);
     }
 
     public function restGetKnowledgeSyncStatus(): \WP_REST_Response

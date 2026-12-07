@@ -42,6 +42,7 @@ class Admin
 
         $this->settings = AiKitSettings::fromMixed($merged);
         add_filter('smartcloud_wpsuite_admin_capabilities', array($this, 'registerHubCapabilities'));
+        add_filter('smartcloud_wpsuite_mcp_answers_script', array(self::class, 'registerMcpSettingsAdapter'));
         $this->registerRestRoutes();
     }
     /** Register navigation without depending on a particular hub generation. */
@@ -151,6 +152,22 @@ class Admin
     public static function enqueueAnswersSurface(): void
     {
         self::enqueueAdminView('answers');
+    }
+
+    public static function registerMcpSettingsAdapter(): string
+    {
+        $assetPath = SMARTCLOUD_AI_KIT_PATH . 'admin/mcp-settings-adapter.asset.php';
+        if (!current_user_can('manage_options') || !is_readable($assetPath)) {
+            return '';
+        }
+        aiKit()->enqueueAdminRuntimeAssets();
+        $asset = require $assetPath;
+        $handle = 'smartcloud-ai-kit-mcp-settings';
+        wp_register_script($handle, SMARTCLOUD_AI_KIT_URL . 'admin/mcp-settings-adapter.js',
+            array_merge($asset['dependencies'], array('smartcloud-ai-kit-main-script', 'smartcloud-wpsuite-amplify-vendor')),
+            $asset['version'], array('in_footer' => true, 'strategy' => 'defer'));
+        wp_set_script_translations($handle, 'smartcloud-ai-kit', SMARTCLOUD_AI_KIT_PATH . 'languages');
+        return $handle;
     }
 
     public static function enqueueBackendCheck(): void

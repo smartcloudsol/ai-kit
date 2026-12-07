@@ -4,7 +4,7 @@ Tags: ai, chatbot, semantic search, knowledge base, summarizer
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 1.7.18
+Stable tag: 1.7.21
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: smartcloud-ai-kit
@@ -195,6 +195,17 @@ AI-Kit Pro includes additional functionality such as the chatbot, DocSearch, bac
 
 == Changelog ==
 
+= 1.7.21 =
+* Use shared knowledge audiences and per-tool permissions for Public and Protected MCP.
+
+= 1.7.20 =
+* Load External Answers settings when the panel opens and select synced sources and read-only tools by name.
+* Complete the initial access policy for a deployment-provisioned Answers OAuth client in WordPress.
+
+= 1.7.19 =
+* Configure public and OAuth External Answers access in separate tabs.
+* Complete the initial public policy setup in WordPress after an AI Kit backend update.
+
 = 1.7.18 =
 * Load the frontend runtime for AI Kit content and the site-wide assistant.
 * Add External Answers access configuration for compatible cloud deployments.
@@ -269,6 +280,9 @@ Full release history and detailed upgrade guidance: https://github.com/smartclou
 Earlier releases and detailed upgrade guidance: [full changelog](https://github.com/smartcloudsol/ai-kit/blob/main/CHANGELOG-HISTORY.md).
 
 == Upgrade Notice ==
+
+= 1.7.19 =
+Public External Answers setup requires an AI Kit backend from Cloud Deployment 1.1.33 or later. Public access starts disabled.
 
 = 1.7.9 =
 Updates the shared WP Suite Hub for more reliable passkey MFA status and preserves existing authenticator preferences.

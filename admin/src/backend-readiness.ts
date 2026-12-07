@@ -29,7 +29,7 @@ export interface BackendCheckDependencies {
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function failure(error: unknown): BackendCheckState {
+export function classifyBackendFailure(error: unknown): BackendCheckState {
   if (!record(error)) return "unreachable";
   if (error.name === "ApiNameNotFoundException") return "configure_backend";
   const response = record(error.response) ? error.response : {};
@@ -81,14 +81,14 @@ export function createBackendCheck(dependencies: BackendCheckDependencies) {
           method: "GET", headers: { "content-type": "application/json" },
           credentials: "omit", signal,
         });
-        if (!response.ok) return failure({ status: response.status });
+        if (!response.ok) return classifyBackendFailure({ status: response.status });
         result = await response.json();
       }
       signal.throwIfAborted();
       return record(result) && typeof result.configured === "boolean" && record(result.document) ? "ready" : "unreachable";
     } catch (error) {
       signal.throwIfAborted();
-      return failure(error);
+      return classifyBackendFailure(error);
     }
   };
 }

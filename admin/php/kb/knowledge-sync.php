@@ -825,6 +825,48 @@ final class KnowledgeSyncOutboxRepository
         return BackendProfileState::table('kb_sync_outbox');
     }
 
+    /** List the current, successfully delivered WordPress versions in this profile. */
+    public function listAnswersSources(array $post_types, array $private_ids, string $search, int $before, array $selected, int $limit): ?array
+    {
+        global $wpdb;
+        if (!$post_types) {
+            return array();
+        }
+        $type_placeholders = implode(', ', array_fill(0, count($post_types), '%s'));
+        $where = array("o.post_type IN ({$type_placeholders})");
+        $args = array_merge(array($this->tableName(), $wpdb->posts, get_current_blog_id()), $post_types);
+        if ($private_ids) {
+            $id_placeholders = implode(', ', array_fill(0, count($private_ids), '%d'));
+            $where[] = "(p.post_status = 'publish' OR (p.post_status = 'private' AND p.ID IN ({$id_placeholders})))";
+            $args = array_merge($args, $private_ids);
+        } else {
+            $where[] = "p.post_status = 'publish'";
+        }
+        if ($before > 0) {
+            $where[] = 'o.post_id < %d';
+            $args[] = $before;
+        }
+        if ($selected) {
+            $id_placeholders = implode(', ', array_fill(0, count($selected), '%d'));
+            $where[] = "o.post_id IN ({$id_placeholders})";
+            $args = array_merge($args, $selected);
+        } elseif ($search !== '') {
+            $where[] = '(p.post_title LIKE %s OR o.post_id = %d)';
+            $args[] = '%' . $wpdb->esc_like($search) . '%';
+            $args[] = (int) $search;
+        }
+        $filters = implode(' AND ', $where);
+        $args[] = $limit;
+        $sql = "SELECT o.blog_id, o.post_type, o.post_id, o.source_version, o.publisher_gate_required, o.last_public_url
+            FROM %i AS o INNER JOIN %i AS p ON p.ID = o.post_id AND p.post_type = o.post_type
+            WHERE o.blog_id = %d AND o.state = 'complete' AND o.desired_operation = 'upsert'
+            AND o.payload_fingerprint IS NOT NULL AND o.source_sequence BETWEEN 1 AND 9007199254740991
+            AND p.post_password = '' AND {$filters} ORDER BY o.post_id DESC LIMIT %d";
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed filter clauses contain placeholders for all runtime values.
+        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$args));
+        return $wpdb->last_error === '' ? $rows : null;
+    }
+
     public function enqueue(
         int $blog_id,
         string $post_type,
