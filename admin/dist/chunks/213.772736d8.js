@@ -1,1 +1,0 @@
-"use strict";(globalThis.webpackChunk_smart_cloud_ai_kit_admin||=[]).push([[213],{213(e,n,i){async function t(){return{policies:{},availablePostTypes:[]}}async function o(e,n){throw new Error("Knowledge synchronization requires the premium plugin build.")}i.r(n),i.d(n,{fetchKnowledgeSyncStatus:()=>t,updateKnowledgeSyncPolicy:()=>o})}}]);
