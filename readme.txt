@@ -4,7 +4,7 @@ Tags: ai, chatbot, semantic search, knowledge base, summarizer
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 1.7.23
+Stable tag: 1.7.25
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: smartcloud-ai-kit
@@ -195,6 +195,13 @@ AI-Kit Pro includes additional functionality such as the chatbot, DocSearch, bac
 
 == Changelog ==
 
+= 1.7.25 =
+* WP Suite Hub 2.7.21 checks the current workspace before opening subscription plans. If billing details cannot be loaded, you can retry safely without starting a second customer record.
+
+= 1.7.24 =
+* Let authorized Admin MCP clients propose chatbot presentation changes for a WordPress administrator to review and save.
+* Update the bundled WP Suite Hub to 2.7.20.
+
 = 1.7.23 =
 * Update the shared WP Suite Hub with category controls for the Public Flow catalog.
 
@@ -286,6 +293,9 @@ Full release history and detailed upgrade guidance: https://github.com/smartclou
 Earlier releases and detailed upgrade guidance: [full changelog](https://github.com/smartcloudsol/ai-kit/blob/main/CHANGELOG-HISTORY.md).
 
 == Upgrade Notice ==
+
+= 1.7.24 =
+Update alongside Agent Composer 1.5.25 to review chatbot presentation proposals in WordPress. Grant the proposal permission explicitly to the roles that need it.
 
 = 1.7.19 =
 Public External Answers setup requires an AI Kit backend from Cloud Deployment 1.1.33 or later. Public access starts disabled.

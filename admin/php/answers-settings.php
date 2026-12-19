@@ -170,8 +170,12 @@ final class AnswersSettings
 
     public static function save(\WP_REST_Request $request): array|\WP_Error
     {
+        return self::savePresentation($request->get_json_params());
+    }
+
+    public static function savePresentation(mixed $input): array|\WP_Error
+    {
         $permission = self::permission(); if (is_wp_error($permission)) { return $permission; }
-        $input = $request->get_json_params();
         $validated = self::validatePresentationChange($input);
         if (is_wp_error($validated)) { return $validated; }
         $connection = self::connection(); if (is_wp_error($connection)) { return $connection; }

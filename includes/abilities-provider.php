@@ -9,6 +9,7 @@ namespace SmartCloud\WPSuite\AiKit\Abilities;
 
 use SmartCloud\WPSuite\Hub\Abilities\Product_Provider_Base;
 use SmartCloud\AgentComposer\Security\ActorIdentity;
+use SmartCloud\AgentComposer\Security\ConfigurationReview;
 use SmartCloud\WPSuite\AiKit\AnswersSettings;
 use SmartCloud\WPSuite\AiKit\KnowledgeBase\BackendProfileState;
 use SmartCloud\WPSuite\AiKit\KnowledgeBase\KnowledgeSyncConfiguration;
@@ -31,6 +32,7 @@ final class Provider extends Product_Provider_Base
     private const REACT_FALLBACK_BLOCK = 'wpsuite/react-fallback';
     private const EXPLAIN_SYNC_POST = 'explain-knowledge-sync-post';
     private const REVIEW_PRESENTATION = 'review-chatbot-presentation';
+    private const PROPOSE_PRESENTATION = 'request-chatbot-presentation-approval';
     private const SYNC_ADMIN = array(
         'get-knowledge-sync-config', 'get-knowledge-sync-policy', 'get-knowledge-sync-status',
         'list-knowledge-metadata', 'get-knowledge-metadata-diff', 'update-knowledge-sync-settings',
@@ -72,12 +74,21 @@ final class Provider extends Product_Provider_Base
         add_filter('wp_register_ability_args', array($this, 'knowledge_sync_ability_permissions'), 10, 2);
         add_filter('smartcloud_agent_composer_mcp_external_ability_capability', array($this, 'knowledge_sync_mcp_capability'), 10, 2);
         add_filter('smartcloud_agent_composer_mcp_operation_permission', array($this, 'knowledge_permission'), 10, 2);
+        if (class_exists(ConfigurationReview::class)) {
+            ConfigurationReview::register('wpsuite_review_chatbot_presentation', __('Review chatbot presentation', 'smartcloud-ai-kit'),
+                __('Save chatbot settings', 'smartcloud-ai-kit'), function (array $candidate) {
+                    $this->load_answers_settings();
+                    return AnswersSettings::savePresentation($candidate);
+                });
+        }
     }
 
     public function knowledge_sync_ability_permissions(array $args, string $name): array
     {
         if ($name === 'smartcloud-ai-kit/' . self::EXPLAIN_SYNC_POST) {
             $args['permission_callback'] = array($this, 'can_explain_knowledge_sync_post');
+        } elseif ($name === 'smartcloud-ai-kit/' . self::PROPOSE_PRESENTATION) {
+            $args['permission_callback'] = static fn(): bool => ConfigurationReview::can_request('ai-kit.presentation.propose');
         } elseif (str_starts_with($name, 'smartcloud-ai-kit/') && in_array(substr($name, strlen('smartcloud-ai-kit/')), self::SYNC_ADMIN, true)) {
             $permission = $this->knowledge_permission('', str_replace('/', '-', $name));
             $args['permission_callback'] = fn(mixed $input = null): bool => $this->can_manage_knowledge_sync($input, $permission);
@@ -89,7 +100,7 @@ final class Provider extends Product_Provider_Base
     {
         $name = str_replace('/', '-', $name);
         return str_starts_with($name, 'smartcloud-ai-kit-') &&
-            in_array(substr($name, strlen('smartcloud-ai-kit-')), array_merge(self::SYNC_ADMIN, array(self::EXPLAIN_SYNC_POST)), true)
+            in_array(substr($name, strlen('smartcloud-ai-kit-')), array_merge(self::SYNC_ADMIN, array(self::EXPLAIN_SYNC_POST, self::PROPOSE_PRESENTATION)), true)
             ? 'site_build' : $capability;
     }
 
@@ -115,6 +126,7 @@ final class Provider extends Product_Provider_Base
             'smartcloud-ai-kit-update-knowledge-sync-settings', 'smartcloud-ai-kit-update-knowledge-sync-policy' => 'ai-kit.knowledge.write',
             'smartcloud-ai-kit-request-knowledge-sync' => 'ai-kit.knowledge.sync',
             'smartcloud-ai-kit-review-chatbot-presentation' => 'ai-kit.presentation.read',
+            'smartcloud-ai-kit-request-chatbot-presentation-approval' => 'ai-kit.presentation.propose',
             default => $permission,
         };
     }
@@ -136,7 +148,7 @@ final class Provider extends Product_Provider_Base
 
     protected function extra_abilities(): array
     {
-        return array(
+        $abilities = array(
             array(
                 'suffix' => self::REVIEW_PRESENTATION,
                 'description' => 'Inspect this site’s saved chatbot presentation. Optionally validate proposed presentation values against the current revision and preview changed field names. Saving requires WordPress admin.',
@@ -219,6 +231,16 @@ final class Provider extends Product_Provider_Base
                 ),
             ),
         );
+        if (class_exists(ConfigurationReview::class)) {
+            $proposal = $abilities[0];
+            $proposal['suffix'] = self::PROPOSE_PRESENTATION;
+            $proposal['description'] = 'Prepare the exact changed chatbot presentation fields at the observed revision for a WordPress administrator to review and save.';
+            $proposal['method'] = 'request_chatbot_presentation_approval';
+            $proposal['input_schema']['required'] = array('proposal');
+            $proposal['meta'] = array('readonly' => false, 'idempotent' => false);
+            $abilities[] = $proposal;
+        }
+        return $abilities;
     }
 
     public function review_chatbot_presentation(array $input = array()): array|WP_Error
@@ -226,9 +248,18 @@ final class Provider extends Product_Provider_Base
         if (!$this->can_manage_knowledge_sync(null, 'ai-kit.presentation.read')) {
             return new WP_Error('ai_kit_presentation_forbidden', __('Chatbot presentation access is forbidden.', 'smartcloud-ai-kit'), array('status' => 403));
         }
+        return $this->presentation_review($input['proposal'] ?? null);
+    }
+
+    private function load_answers_settings(): void
+    {
         $packaged = dirname(__DIR__) . '/admin/answers-settings.php';
         require_once is_file($packaged) ? $packaged : dirname(__DIR__) . '/admin/php/answers-settings.php';
-        $proposal = $input['proposal'] ?? null;
+    }
+
+    private function presentation_review(?array $proposal): array|WP_Error
+    {
+        $this->load_answers_settings();
         if ($proposal !== null) {
             $validated = AnswersSettings::validatePresentationChange($proposal);
             if (is_wp_error($validated)) {
@@ -251,6 +282,26 @@ final class Provider extends Product_Provider_Base
                 static fn(mixed $value, string $key): bool => ($saved['values'][$key] ?? null) !== $value, ARRAY_FILTER_USE_BOTH));
         }
         return $result;
+    }
+
+    public function request_chatbot_presentation_approval(array $input): array|WP_Error
+    {
+        if (!ConfigurationReview::can_request('ai-kit.presentation.propose')) {
+            return new WP_Error('ai_kit_presentation_forbidden', __('Chatbot proposal access is required.', 'smartcloud-ai-kit'), array('status' => 403));
+        }
+        $proposal = $input['proposal'];
+        $review = $this->presentation_review($proposal);
+        if (is_wp_error($review)) return $review;
+        $identity = array('provider' => $this->provider_id, 'contract_version' => $this->contract_version);
+        $values = array_intersect_key($proposal['values'], array_flip($review['changed_fields']));
+        if (!$values) return $identity + array('status' => 'no_changes', 'revision' => $review['revision']);
+        $lines = array();
+        foreach ($values as $field => $value) {
+            $lines[] = $field . ' · ' . (string) wp_json_encode($value, JSON_UNESCAPED_UNICODE);
+        }
+        $result = ConfigurationReview::request('wpsuite_review_chatbot_presentation', 'ai-kit.presentation.propose',
+            array('revision' => $review['revision'], 'values' => $values), $lines);
+        return is_wp_error($result) ? $result : $identity + $result;
     }
 
     public function get_knowledge_sync_policy(array $input = array()): array|WP_Error
